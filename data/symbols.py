@@ -1,0 +1,161 @@
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+import re
+
+
+class SymbolType(Enum):
+    US_STOCK = "us_stock"
+    ARGENTINA_STOCK = "argentina_stock"
+    CRYPTO = "crypto"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class SymbolInfo:
+    symbol: str
+    display_name: str
+    symbol_type: SymbolType
+    normalized_symbol: str
+    coingecko_id: Optional[str] = None
+
+
+class SymbolValidator:
+    ARGENTINA_SUFFIX = ".BA"
+    CRYPTO_PREFIXES = {"$", "¢"}
+
+    COMMON_CRYPTO_IDS = {
+        "btc": "bitcoin",
+        "bitcoin": "bitcoin",
+        "eth": "ethereum",
+        "ethereum": "ethereum",
+        "xrp": "ripple",
+        "ripple": "ripple",
+        "ada": "cardano",
+        "cardano": "cardano",
+        "sol": "solana",
+        "solana": "solana",
+        "doge": "dogecoin",
+        "dogecoin": "dogecoin",
+        "dot": "polkadot",
+        "polkadot": "polkadot",
+        "matic": "matic-network",
+        "avax": "avalanche-2",
+        "avalanche": "avalanche-2",
+        "link": "chainlink",
+        "chainlink": "chainlink",
+        "ltc": "litecoin",
+        "litecoin": "litecoin",
+        "bnb": "binancecoin",
+        "usdt": "tether",
+        "tether": "tether",
+        "usdc": "usd-coin",
+        "shib": "shiba-inu",
+        "shiba": "shiba-inu",
+        "uni": "uniswap",
+        "uniswap": "uniswap",
+        "atom": "cosmos",
+        "cosmos": "cosmos",
+        "xlm": "stellar",
+        "stellar": "stellar",
+        "algo": "algorand",
+        "algorand": "algorand",
+        "vet": "vechain",
+        "vechain": "vechain",
+        "fil": "filecoin",
+        "filecoin": "filecoin",
+        "near": "near",
+        "ftm": "fantom",
+        "fantom": "fantom",
+        "sand": "the-sandbox",
+        "mana": "decentraland",
+        "aave": "aave",
+        "apt": "aptos",
+        "aptos": "aptos",
+        "arb": "arbitrum",
+        "arbitrum": "arbitrum",
+        "op": "optimism",
+        "optimism": "optimism",
+        "pepe": "pepe",
+        "wld": "worldcoin-wld",
+        "worldcoin": "worldcoin-wld",
+        "render": "render-token",
+        "rndr": "render-token",
+        "grt": "the-graph",
+        "inj": "injective-protocol",
+        "sui": "sui",
+        "sei": "sei-network",
+        "ton": "the-open-network",
+        "toncoin": "the-open-network",
+        "kas": "kaspa",
+        "kaspa": "kaspa",
+        "fetti": "fetch-ai",
+        "ocean": "ocean-protocol",
+        "agix": "singularitynet",
+        "imx": "immutable-x",
+        "enj": "enjincoin",
+        "gmt": "stepn",
+        "ape": "apecoin",
+        "crv": "curve-dao-token",
+        "ldo": "lido-dao",
+        "maker": "maker",
+        "mkr": "maker",
+        "snx": "havven",
+        "1inch": "1inch",
+        "comp": "compound-governance-token",
+        "compound": "compound-governance-token",
+        "sushi": "sushi",
+        "yfi": "yearn-finance",
+    }
+
+    @classmethod
+    def identify(cls, symbol: str) -> SymbolInfo:
+        symbol = symbol.strip().upper()
+        original = symbol
+
+        if symbol.endswith(cls.ARGENTINA_SUFFIX):
+            return SymbolInfo(
+                symbol=original,
+                display_name=symbol,
+                symbol_type=SymbolType.ARGENTINA_STOCK,
+                normalized_symbol=symbol,
+            )
+
+        crypto_check = symbol.lstrip("$¢").lower()
+        if symbol.startswith(("$", "¢")) or crypto_check in cls.COMMON_CRYPTO_IDS:
+            coingecko_id = cls.COMMON_CRYPTO_IDS.get(crypto_check, crypto_check)
+            return SymbolInfo(
+                symbol=original.lstrip("$¢"),
+                display_name=f"${symbol.lstrip('$¢')}",
+                symbol_type=SymbolType.CRYPTO,
+                normalized_symbol=symbol.lstrip("$¢"),
+                coingecko_id=coingecko_id,
+            )
+
+        if re.match(r"^[A-Z]{1,5}$", symbol):
+            return SymbolInfo(
+                symbol=original,
+                display_name=symbol,
+                symbol_type=SymbolType.US_STOCK,
+                normalized_symbol=symbol,
+            )
+
+        return SymbolInfo(
+            symbol=original,
+            display_name=symbol,
+            symbol_type=SymbolType.UNKNOWN,
+            normalized_symbol=symbol,
+        )
+
+    @classmethod
+    def is_crypto(cls, symbol: str) -> bool:
+        return cls.identify(symbol).symbol_type == SymbolType.CRYPTO
+
+    @classmethod
+    def is_argentina(cls, symbol: str) -> bool:
+        return cls.identify(symbol).symbol_type == SymbolType.ARGENTINA_STOCK
+
+    @classmethod
+    def get_coingecko_id(cls, symbol: str) -> Optional[str]:
+        info = cls.identify(symbol)
+        return info.coingecko_id

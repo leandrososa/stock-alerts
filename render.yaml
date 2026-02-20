@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: price-alert-bot
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m bot.main
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: CHECK_INTERVAL_SECONDS
+        value: 120
+      - key: DATABASE_PATH
+        value: /app/data/alerts.db
+      - key: LOG_LEVEL
+        value: INFO
+    disk:
+      name: data
+      mountPath: /app/data
+      sizeGB: 1

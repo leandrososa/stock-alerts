@@ -1,0 +1,22 @@
+import os
+from dataclasses import dataclass
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass
+class Config:
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    CHECK_INTERVAL_SECONDS: int = int(os.getenv("CHECK_INTERVAL_SECONDS", "120"))
+    DATABASE_PATH: str = os.getenv("DATABASE_PATH", "alerts.db")
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
+
+    COINGECKO_API_KEY: str = os.getenv("COINGECKO_API_KEY", "")
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.TELEGRAM_BOT_TOKEN)
+
+
+config = Config()
