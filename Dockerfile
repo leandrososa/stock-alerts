@@ -11,9 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN mkdir -p /app/data
-
 ENV PYTHONUNBUFFERED=1
-ENV DATABASE_PATH=/app/data/alerts.db
+ENV DATABASE_PATH=/app/storage/alerts.db
 
 CMD ["python", "-m", "bot.main"]
