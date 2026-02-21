@@ -14,4 +14,6 @@ COPY . .
 ENV PYTHONUNBUFFERED=1
 ENV DATABASE_PATH=/app/storage/alerts.db
 
+RUN mkdir -p /app/storage
+
 CMD ["python", "-m", "bot.main"]

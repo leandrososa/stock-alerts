@@ -41,7 +41,7 @@ class PriceFetcher:
             from pycoingecko import CoinGeckoAPI
 
             if config.COINGECKO_API_KEY:
-                self._coingecko = CoinGeckoAPI(api_key=config.COINGECKO_API_KEY)
+                self._coingecko = CoinGeckoAPI(demo_api_key=config.COINGECKO_API_KEY)
             else:
                 self._coingecko = CoinGeckoAPI()
         return self._coingecko

@@ -217,7 +217,7 @@ Paste the following (replace with your bot token):
 ```
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
 CHECK_INTERVAL_SECONDS=120
-DATABASE_PATH=/app/data/alerts.db
+DATABASE_PATH=/app/storage/alerts.db
 LOG_LEVEL=INFO
 ```
 
@@ -236,7 +236,7 @@ docker run -d \
   --name alert-bot \
   --restart unless-stopped \
   -e TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN" \
-  -v /home/ubuntu/bot-data:/app/data \
+  -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ```
 
@@ -274,7 +274,7 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/stock-alerts
 ExecStart=/usr/bin/docker run --rm --name alert-bot \
   -e TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN_HERE \
-  -v /home/ubuntu/bot-data:/app/data \
+  -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ExecStop=/usr/bin/docker stop alert-bot
 Restart=always

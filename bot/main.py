@@ -1,6 +1,4 @@
-import asyncio
 import logging
-import os
 import sys
 
 from telegram.ext import Application
@@ -20,14 +18,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-async def post_init(application: Application):
-    logger.info("Bot initialized successfully")
-
-
-async def post_shutdown(application: Application):
-    logger.info("Bot shutdown complete")
-
-
 def main():
     if not config.is_configured:
         logger.error(
@@ -45,26 +35,19 @@ def main():
 
     alert_engine.set_notification_callback(send_alert_notification)
 
-    application = (
-        Application.builder()
-        .token(config.TELEGRAM_BOT_TOKEN)
-        .post_init(post_init)
-        .post_shutdown(post_shutdown)
-        .build()
-    )
+    application = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
 
     setup_handlers(application, database, alert_engine)
 
-    async def start_engine():
+    async def on_init(app):
+        logger.info("Bot initialized successfully")
         await alert_engine.start()
 
-    application.post_init = lambda app: asyncio.create_task(start_engine())
+    application.post_init = on_init
 
     logger.info("Starting polling...")
-    application.run_polling(allowed_updates=Update)
+    application.run_polling()
 
 
 if __name__ == "__main__":
-    from telegram import Update
-
     main()

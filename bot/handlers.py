@@ -47,7 +47,7 @@ def setup_handlers(
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    welcome = """
+    welcome = r"""
 🚀 *Welcome to Price Alert Bot\!*
 
 Track prices for:
@@ -66,7 +66,7 @@ Type /help for all commands\.
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    help_text = """
+    help_text = r"""
 📚 *Available Commands:*
 
 *Alerts:*
@@ -344,7 +344,7 @@ async def send_alert_notification(alert: Alert, current_price: float):
     arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
 
     message = (
-        f"🔔 *Price Alert Triggered\!*\n\n"
+        r"🔔 *Price Alert Triggered\!*" + "\n\n"
         f"#{alert.id} • {symbol_info.display_name}\n"
         f"{arrow} Went *{alert.alert_type.value}* ${alert.target_price:,.2f}\n"
         f"💰 Current: ${current_price:,.2f}"
