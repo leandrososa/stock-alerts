@@ -41,10 +41,169 @@ class PriceFetcher:
             from pycoingecko import CoinGeckoAPI
 
             if config.COINGECKO_API_KEY:
-                self._coingecko = CoinGeckoAPI(demo_api_key=config.COINGECKO_API_KEY)
+                base_url = config.COINGECKO_API_BASE_URL.strip() or None
+                key_type = (config.COINGECKO_API_KEY_TYPE or "auto").strip().lower()
+
+                def _try_init(kwargs: dict) -> CoinGeckoAPI:
+                    if base_url:
+                        try:
+                            return CoinGeckoAPI(**{**kwargs, "api_base_url": base_url})
+                        except TypeError:
+                            return CoinGeckoAPI(**kwargs)
+                    return CoinGeckoAPI(**kwargs)
+
+                def _init_with_fallbacks(order: list[dict]) -> CoinGeckoAPI:
+                    last_error = None
+                    for kwargs in order:
+                        try:
+                            return _try_init(kwargs)
+                        except TypeError as exc:
+                            last_error = exc
+                    raise last_error or TypeError("Unsupported CoinGeckoAPI signature")
+
+                if key_type == "demo":
+                    order = [{"demo_api_key": config.COINGECKO_API_KEY}]
+                elif key_type == "pro":
+                    order = [{"api_key": config.COINGECKO_API_KEY}]
+                else:
+                    if base_url and "api.coingecko.com" in base_url:
+                        order = [{"demo_api_key": config.COINGECKO_API_KEY}]
+                    elif base_url and "pro-api.coingecko.com" in base_url:
+                        order = [{"api_key": config.COINGECKO_API_KEY}]
+                    else:
+                        order = [{"api_key": config.COINGECKO_API_KEY}]
+
+                try:
+                    self._coingecko = _init_with_fallbacks(order)
+                except TypeError:
+                    # Older/newer pycoingecko variants may use demo_api_key.
+                    self._coingecko = _init_with_fallbacks(
+                        [{"api_key": config.COINGECKO_API_KEY}]
+                    )
             else:
                 self._coingecko = CoinGeckoAPI()
         return self._coingecko
+
+    def _is_demo_mode(self) -> bool:
+        key_type = (config.COINGECKO_API_KEY_TYPE or "auto").strip().lower()
+        base_url = config.COINGECKO_API_BASE_URL.strip().lower()
+        if key_type == "demo":
+            return True
+        if key_type == "pro":
+            return False
+        if base_url:
+            if "api.coingecko.com" in base_url:
+                return True
+            if "pro-api.coingecko.com" in base_url:
+                return False
+        return False
+
+    def _demo_base_url(self) -> str:
+        base_url = config.COINGECKO_API_BASE_URL.strip()
+        if not base_url:
+            base_url = "https://api.coingecko.com/api/v3"
+        return base_url.rstrip("/")
+
+    def _fetch_crypto_price_demo(self, symbol: str, coingecko_id: str) -> PriceResult:
+        try:
+            import requests
+
+            url = f"{self._demo_base_url()}/simple/price"
+            params = {
+                "ids": coingecko_id,
+                "vs_currencies": "usd",
+                "include_24hr_change": "true",
+            }
+            headers = {}
+            if config.COINGECKO_API_KEY:
+                headers["x-cg-demo-api-key"] = config.COINGECKO_API_KEY
+
+            response = requests.get(url, params=params, headers=headers, timeout=30)
+            if response.status_code in (401, 403) and config.COINGECKO_API_KEY:
+                params["x_cg_demo_api_key"] = config.COINGECKO_API_KEY
+                response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()
+
+            data = response.json()
+            if not data or coingecko_id not in data:
+                return PriceResult(
+                    symbol=symbol,
+                    price=None,
+                    currency="USD",
+                    error=f"Could not find cryptocurrency: {symbol}",
+                )
+
+            coin_data = data[coingecko_id]
+            price = coin_data.get("usd")
+            change = coin_data.get("usd_24h_change")
+
+            if price is None:
+                return PriceResult(
+                    symbol=symbol,
+                    price=None,
+                    currency="USD",
+                    error=f"No price data for {symbol}",
+                )
+
+            return PriceResult(
+                symbol=symbol.upper(),
+                price=round(price, 8),
+                currency="USD",
+                change_24h=round(change, 2) if change else None,
+            )
+        except Exception as e:
+            logger.error(f"Error fetching crypto price for {symbol}: {e}")
+            return PriceResult(symbol=symbol, price=None, currency="USD", error=str(e))
+
+    def _fetch_multiple_prices_demo(self, crypto_symbols: list[tuple[str, str]]) -> dict[str, PriceResult]:
+        results = {}
+        try:
+            import requests
+
+            url = f"{self._demo_base_url()}/simple/price"
+            ids = [cid for _, cid in crypto_symbols]
+            params = {
+                "ids": ",".join(ids),
+                "vs_currencies": "usd",
+                "include_24hr_change": "true",
+            }
+            headers = {}
+            if config.COINGECKO_API_KEY:
+                headers["x-cg-demo-api-key"] = config.COINGECKO_API_KEY
+
+            response = requests.get(url, params=params, headers=headers, timeout=30)
+            if response.status_code in (401, 403) and config.COINGECKO_API_KEY:
+                params["x_cg_demo_api_key"] = config.COINGECKO_API_KEY
+                response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()
+
+            data = response.json()
+            for original_symbol, cg_id in crypto_symbols:
+                if cg_id in data:
+                    coin_data = data[cg_id]
+                    price = coin_data.get("usd")
+                    change = coin_data.get("usd_24h_change")
+                    results[original_symbol] = PriceResult(
+                        symbol=original_symbol.upper(),
+                        price=round(price, 8) if price else None,
+                        currency="USD",
+                        change_24h=round(change, 2) if change else None,
+                        error=None if price else "No price data",
+                    )
+                else:
+                    results[original_symbol] = PriceResult(
+                        symbol=original_symbol,
+                        price=None,
+                        currency="USD",
+                        error=f"Could not find cryptocurrency: {original_symbol}",
+                    )
+        except Exception as e:
+            logger.error(f"Error batch fetching crypto prices: {e}")
+            for original_symbol, _ in crypto_symbols:
+                results[original_symbol] = PriceResult(
+                    symbol=original_symbol, price=None, currency="USD", error=str(e)
+                )
+        return results
 
     def fetch_stock_price(self, symbol: str) -> PriceResult:
         try:
@@ -95,6 +254,9 @@ class PriceFetcher:
             coingecko_id = SymbolValidator.get_coingecko_id(symbol)
             if not coingecko_id:
                 coingecko_id = symbol.lower()
+
+            if self._is_demo_mode() and config.COINGECKO_API_KEY:
+                return self._fetch_crypto_price_demo(symbol, coingecko_id)
 
             cg = self._get_coingecko()
 
@@ -164,33 +326,39 @@ class PriceFetcher:
 
         if crypto_symbols:
             try:
-                cg = self._get_coingecko()
-                ids = [cid for _, cid in crypto_symbols]
+                demo_used = False
+                if self._is_demo_mode() and config.COINGECKO_API_KEY:
+                    results.update(self._fetch_multiple_prices_demo(crypto_symbols))
+                    demo_used = True
 
-                data = cg.get_price(
-                    ids=",".join(ids), vs_currencies="usd", include_24hr_change="true"
-                )
+                if not demo_used:
+                    cg = self._get_coingecko()
+                    ids = [cid for _, cid in crypto_symbols]
 
-                for original_symbol, cg_id in crypto_symbols:
-                    if cg_id in data:
-                        coin_data = data[cg_id]
-                        price = coin_data.get("usd")
-                        change = coin_data.get("usd_24h_change")
+                    data = cg.get_price(
+                        ids=",".join(ids), vs_currencies="usd", include_24hr_change="true"
+                    )
 
-                        results[original_symbol] = PriceResult(
-                            symbol=original_symbol.upper(),
-                            price=round(price, 8) if price else None,
-                            currency="USD",
-                            change_24h=round(change, 2) if change else None,
-                            error=None if price else "No price data",
-                        )
-                    else:
-                        results[original_symbol] = PriceResult(
-                            symbol=original_symbol,
-                            price=None,
-                            currency="USD",
-                            error=f"Could not find cryptocurrency: {original_symbol}",
-                        )
+                    for original_symbol, cg_id in crypto_symbols:
+                        if cg_id in data:
+                            coin_data = data[cg_id]
+                            price = coin_data.get("usd")
+                            change = coin_data.get("usd_24h_change")
+
+                            results[original_symbol] = PriceResult(
+                                symbol=original_symbol.upper(),
+                                price=round(price, 8) if price else None,
+                                currency="USD",
+                                change_24h=round(change, 2) if change else None,
+                                error=None if price else "No price data",
+                            )
+                        else:
+                            results[original_symbol] = PriceResult(
+                                symbol=original_symbol,
+                                price=None,
+                                currency="USD",
+                                error=f"Could not find cryptocurrency: {original_symbol}",
+                            )
             except Exception as e:
                 logger.error(f"Error batch fetching crypto prices: {e}")
                 for original_symbol, _ in crypto_symbols:

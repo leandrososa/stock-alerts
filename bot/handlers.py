@@ -73,6 +73,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 /add \<symbol\> \<above\|below\> \<price\>
    Create a price alert
    Example: /add AAPL above 150
+   Range: /add AAPL above 150 below 120
 
 /list or /alerts
    Show all your active alerts
@@ -109,7 +110,8 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(context.args) < 3:
         await update.message.reply_text(
             "❌ Usage: /add <symbol> <above|below> <price>\n"
-            "Example: /add AAPL above 150"
+            "Example: /add AAPL above 150\n"
+            "Range: /add AAPL above 150 below 120"
         )
         return
 
@@ -117,17 +119,47 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     alert_type_str = context.args[1].lower()
     price_str = context.args[2]
 
-    try:
-        target_price = float(price_str.replace(",", "").replace("$", ""))
-        if target_price <= 0:
-            raise ValueError("Price must be positive")
-    except ValueError:
+    second_alert_type = None
+    second_price_str = None
+    if len(context.args) >= 5:
+        second_alert_type = context.args[3].lower()
+        second_price_str = context.args[4]
+
+    def _parse_price(value: str) -> Optional[float]:
+        try:
+            target = float(value.replace(",", "").replace("$", ""))
+            if target <= 0:
+                raise ValueError("Price must be positive")
+            return target
+        except ValueError:
+            return None
+
+    target_price = _parse_price(price_str)
+    if target_price is None:
         await update.message.reply_text("❌ Invalid price. Example: 150.50")
         return
 
     if alert_type_str not in ("above", "below"):
         await update.message.reply_text("❌ Alert type must be 'above' or 'below'")
         return
+
+    if second_alert_type is not None or second_price_str is not None:
+        if second_alert_type not in ("above", "below"):
+            await update.message.reply_text(
+                "❌ Second alert type must be 'above' or 'below'"
+            )
+            return
+        if second_alert_type == alert_type_str:
+            await update.message.reply_text(
+                "❌ Range requires one 'above' and one 'below' alert"
+            )
+            return
+        second_target = _parse_price(second_price_str)
+        if second_target is None:
+            await update.message.reply_text("❌ Invalid second price. Example: 150.50")
+            return
+    else:
+        second_target = None
 
     alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
 
@@ -161,6 +193,19 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_price=target_price,
     )
 
+    second_alert = None
+    if second_target is not None:
+        second_alert_type_enum = (
+            AlertType.ABOVE if second_alert_type == "above" else AlertType.BELOW
+        )
+        second_alert = db.add_alert(
+            user_id=user_id,
+            chat_id=chat_id,
+            symbol=symbol_info.normalized_symbol,
+            alert_type=second_alert_type_enum,
+            target_price=second_target,
+        )
+
     arrow = "📈" if alert_type == AlertType.ABOVE else "📉"
     price_fmt = format_price(result.price, result.currency)
     target_fmt = format_price(target_price, result.currency)
@@ -171,6 +216,15 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"{arrow} Alert when price goes *{alert_type.value}* {target_fmt}\n"
         f"💰 Current: {price_fmt}"
     )
+
+    if second_alert is not None:
+        second_arrow = "📈" if second_alert.alert_type == AlertType.ABOVE else "📉"
+        second_target_fmt = format_price(second_target, result.currency)
+        response += (
+            f"\n#{second_alert.id} • {display_symbol}\n"
+            f"{second_arrow} Alert when price goes *{second_alert.alert_type.value}* "
+            f"{second_target_fmt}"
+        )
 
     if result.change_24h is not None:
         change_emoji = "🟢" if result.change_24h >= 0 else "🔴"

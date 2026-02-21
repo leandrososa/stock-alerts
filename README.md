@@ -106,6 +106,8 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 | `DATABASE_PATH` | ❌ | alerts.db | SQLite database file path |
 | `LOG_LEVEL` | ❌ | INFO | Logging level (DEBUG, INFO, WARNING) |
 | `COINGECKO_API_KEY` | ❌ | - | CoinGecko API key for higher limits |
+| `COINGECKO_API_BASE_URL` | ❌ | - | CoinGecko API base URL (use `https://api.coingecko.com/api/v3` for Demo keys) |
+| `COINGECKO_API_KEY_TYPE` | ❌ | auto | CoinGecko key type: `demo`, `pro`, or `auto` |
 
 ## Architecture
 

@@ -13,6 +13,8 @@ class Config:
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
 
     COINGECKO_API_KEY: str = os.getenv("COINGECKO_API_KEY", "")
+    COINGECKO_API_BASE_URL: str = os.getenv("COINGECKO_API_BASE_URL", "")
+    COINGECKO_API_KEY_TYPE: str = os.getenv("COINGECKO_API_KEY_TYPE", "auto")
 
     @property
     def is_configured(self) -> bool:
