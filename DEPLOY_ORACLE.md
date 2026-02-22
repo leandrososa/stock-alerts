@@ -236,6 +236,9 @@ docker run -d \
   --name alert-bot \
   --restart unless-stopped \
   -e TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN" \
+  -e COINGECKO_API_KEY="YOUR_COINGECKO_API_KEY" \
+  -e COINGECKO_API_BASE_URL="https://api.coingecko.com/api/v3" \
+  -e COINGECKO_API_KEY_TYPE="demo" \
   -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ```
@@ -274,6 +277,9 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/stock-alerts
 ExecStart=/usr/bin/docker run --rm --name alert-bot \
   -e TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN_HERE \
+  -e COINGECKO_API_KEY=YOUR_COINGECKO_API_KEY \
+  -e COINGECKO_API_BASE_URL=https://api.coingecko.com/api/v3 \
+  -e COINGECKO_API_KEY_TYPE=demo \
   -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ExecStop=/usr/bin/docker stop alert-bot
