@@ -74,6 +74,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
    Create a price alert
    Example: /add AAPL above 150
    Range: /add AAPL above 150 below 120
+   Auto: /add AAPL 120 150 \(creates below+above\)
+   Tip: for less common crypto, use $ prefix \(e\.g\. /add $HBAR 0\.06 0\.08\)
 
 /list or /alerts
    Show all your active alerts
@@ -90,6 +92,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
    Get current price
    Example: /price TSLA
    Short: /p BTC
+   Tip: /price $HBAR for less common crypto
 
 *Info:*
 /stats \- Bot statistics
@@ -107,23 +110,28 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
 
-    if len(context.args) < 3:
+    if len(context.args) < 2:
         await update.message.reply_text(
             "❌ Usage: /add <symbol> <above|below> <price>\n"
             "Example: /add AAPL above 150\n"
-            "Range: /add AAPL above 150 below 120"
+            "Range: /add AAPL above 150 below 120\n"
+            "Auto: /add AAPL 120 150"
         )
         return
 
     symbol = context.args[0].upper()
     alert_type_str = context.args[1].lower()
-    price_str = context.args[2]
+    price_str = context.args[2] if len(context.args) >= 3 else None
 
     second_alert_type = None
     second_price_str = None
     if len(context.args) >= 5:
         second_alert_type = context.args[3].lower()
         second_price_str = context.args[4]
+    elif len(context.args) >= 3 and alert_type_str not in ("above", "below"):
+        second_alert_type = "auto"
+        second_price_str = context.args[2]
+        price_str = context.args[1]
 
     def _parse_price(value: str) -> Optional[float]:
         try:
@@ -134,34 +142,56 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             return None
 
-    target_price = _parse_price(price_str)
+    target_price = _parse_price(price_str) if price_str else None
     if target_price is None:
         await update.message.reply_text("❌ Invalid price. Example: 150.50")
         return
 
-    if alert_type_str not in ("above", "below"):
-        await update.message.reply_text("❌ Alert type must be 'above' or 'below'")
-        return
-
     if second_alert_type is not None or second_price_str is not None:
-        if second_alert_type not in ("above", "below"):
-            await update.message.reply_text(
-                "❌ Second alert type must be 'above' or 'below'"
-            )
-            return
-        if second_alert_type == alert_type_str:
-            await update.message.reply_text(
-                "❌ Range requires one 'above' and one 'below' alert"
-            )
-            return
-        second_target = _parse_price(second_price_str)
-        if second_target is None:
-            await update.message.reply_text("❌ Invalid second price. Example: 150.50")
-            return
+        if second_alert_type == "auto":
+            second_target = _parse_price(second_price_str)
+            if second_target is None:
+                await update.message.reply_text(
+                    "❌ Invalid second price. Example: 150.50"
+                )
+                return
+            low = min(target_price, second_target)
+            high = max(target_price, second_target)
+            alert_type = AlertType.BELOW
+            target_price = low
+            second_alert_type = "above"
+            second_target = high
+        else:
+            if alert_type_str not in ("above", "below"):
+                await update.message.reply_text(
+                    "❌ Alert type must be 'above' or 'below'"
+                )
+                return
+            if second_alert_type not in ("above", "below"):
+                await update.message.reply_text(
+                    "❌ Second alert type must be 'above' or 'below'"
+                )
+                return
+            if second_alert_type == alert_type_str:
+                await update.message.reply_text(
+                    "❌ Range requires one 'above' and one 'below' alert"
+                )
+                return
+            second_target = _parse_price(second_price_str)
+            if second_target is None:
+                await update.message.reply_text(
+                    "❌ Invalid second price. Example: 150.50"
+                )
+                return
+            alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
     else:
+        if alert_type_str not in ("above", "below"):
+            await update.message.reply_text(
+                "❌ Alert type must be 'above' or 'below'"
+            )
+            return
+        alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
         second_target = None
-
-    alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
 
     symbol_info = SymbolValidator.identify(symbol)
 
@@ -170,7 +200,12 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"⚠️ Unknown symbol type: {symbol}\nI'll try to fetch it anyway..."
         )
 
-    result = engine.check_price_now(symbol_info.normalized_symbol)
+    fetch_symbol = (
+        symbol_info.display_name
+        if symbol_info.symbol_type == SymbolType.CRYPTO
+        else symbol_info.normalized_symbol
+    )
+    result = engine.check_price_now(fetch_symbol)
 
     if not result.success:
         await update.message.reply_text(
@@ -185,10 +220,15 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else symbol
     )
 
+    stored_symbol = (
+        symbol_info.display_name
+        if symbol_info.symbol_type == SymbolType.CRYPTO
+        else symbol_info.normalized_symbol
+    )
     alert = db.add_alert(
         user_id=user_id,
         chat_id=chat_id,
-        symbol=symbol_info.normalized_symbol,
+        symbol=stored_symbol,
         alert_type=alert_type,
         target_price=target_price,
     )
@@ -201,7 +241,7 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         second_alert = db.add_alert(
             user_id=user_id,
             chat_id=chat_id,
-            symbol=symbol_info.normalized_symbol,
+            symbol=stored_symbol,
             alert_type=second_alert_type_enum,
             target_price=second_target,
         )
@@ -322,7 +362,12 @@ async def cmd_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.chat.send_action("typing")
 
-    result = engine.check_price_now(symbol_info.normalized_symbol)
+    fetch_symbol = (
+        symbol_info.display_name
+        if symbol_info.symbol_type == SymbolType.CRYPTO
+        else symbol_info.normalized_symbol
+    )
+    result = engine.check_price_now(fetch_symbol)
 
     if not result.success:
         await update.message.reply_text(

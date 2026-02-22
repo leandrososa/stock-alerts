@@ -80,7 +80,7 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 |---------|-------------|---------|
 | `/start` | Welcome message | `/start` |
 | `/help` | Show all commands | `/help` |
-| `/add` | Create an alert | `/add AAPL above 150` |
+| `/add` | Create an alert (supports ranges) | `/add AAPL above 150` |
 | `/list` | Show your alerts | `/list` |
 | `/remove` | Delete an alert | `/remove 5` |
 | `/price` | Check current price | `/price TSLA` |
@@ -94,6 +94,9 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 /add GGAL.BA below 500       # Argentina stock  
 /add $BTC above 50000        # Bitcoin
 /add $ETH below 3000         # Ethereum
+/add AAPL 160 140            # Range (auto below/above)
+/add $BTC above 52000 below 48000  # Range (explicit)
+/price $HBAR                 # Less common crypto (use $ prefix)
 /price NVDA                  # Check NVIDIA price
 ```
 
