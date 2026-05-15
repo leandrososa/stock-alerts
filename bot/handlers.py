@@ -34,6 +34,7 @@ def setup_handlers(
     application.add_handler(CommandHandler("add", cmd_add))
     application.add_handler(CommandHandler("list", cmd_list))
     application.add_handler(CommandHandler("alerts", cmd_list))
+    application.add_handler(CommandHandler("listgroup", cmd_listgroup))
     application.add_handler(CommandHandler("remove", cmd_remove))
     application.add_handler(CommandHandler("delete", cmd_remove))
     application.add_handler(CommandHandler("price", cmd_price))
@@ -74,11 +75,14 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
    Create a price alert
    Example: /add AAPL above 150
    Range: /add AAPL above 150 below 120
-   Auto: /add AAPL 120 150 \(creates below+above\)
+   Auto: /add AAPL 120 150 \(creates below\+above\)
    Tip: for less common crypto, use $ prefix \(e\.g\. /add $HBAR 0\.06 0\.08\)
 
 /list or /alerts
    Show all your active alerts
+
+/listgroup
+   Show your active alerts grouped by asset
 
 /remove \<id\>
    Delete an alert by ID
@@ -296,6 +300,43 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     lines.append(f"\n💡 Use /remove <id> to delete an alert")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
+async def cmd_listgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    alerts = db.get_user_alerts(user_id, active_only=True)
+
+    if not alerts:
+        await update.message.reply_text(
+            "📭 You have no active alerts.\nUse /add to create one!"
+        )
+        return
+
+    grouped_alerts: dict[str, list[Alert]] = {}
+    display_names: dict[str, str] = {}
+
+    for alert in alerts:
+        symbol_info = SymbolValidator.identify(alert.symbol)
+        grouped_alerts.setdefault(alert.symbol, []).append(alert)
+        display_names.setdefault(alert.symbol, symbol_info.display_name)
+
+    lines = ["📋 *Your Active Alerts by Asset*\n"]
+
+    for symbol, symbol_alerts in grouped_alerts.items():
+        lines.append(f"*{display_names[symbol]}*")
+
+        for alert in symbol_alerts:
+            arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
+            lines.append(
+                f"  #{alert.id} {arrow} {alert.alert_type.value} "
+                f"${alert.target_price:,.2f}"
+            )
+
+        lines.append("")
+
+    lines.append("💡 Use /remove <id> to delete an alert")
 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 

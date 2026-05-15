@@ -1,6 +1,7 @@
 import logging
 import sys
 
+from telegram import BotCommand
 from telegram.ext import Application
 
 from config import config
@@ -40,6 +41,19 @@ def main():
     setup_handlers(application, database, alert_engine)
 
     async def on_init(app):
+        await app.bot.set_my_commands(
+            [
+                BotCommand("start", "Welcome message"),
+                BotCommand("help", "Show all commands"),
+                BotCommand("add", "Create a price alert"),
+                BotCommand("list", "Show your alerts"),
+                BotCommand("listgroup", "Show alerts grouped by asset"),
+                BotCommand("remove", "Delete an alert by ID"),
+                BotCommand("price", "Check current price"),
+                BotCommand("clear", "Delete all alerts"),
+                BotCommand("stats", "Bot statistics"),
+            ]
+        )
         logger.info("Bot initialized successfully")
         await alert_engine.start()
 

@@ -82,6 +82,7 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 | `/help` | Show all commands | `/help` |
 | `/add` | Create an alert (supports ranges) | `/add AAPL above 150` |
 | `/list` | Show your alerts | `/list` |
+| `/listgroup` | Show your alerts grouped by asset | `/listgroup` |
 | `/remove` | Delete an alert | `/remove 5` |
 | `/price` | Check current price | `/price TSLA` |
 | `/clear` | Delete all alerts | `/clear` |
