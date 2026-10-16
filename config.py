@@ -8,6 +8,7 @@ load_dotenv()
 @dataclass
 class Config:
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
     CHECK_INTERVAL_SECONDS: int = int(os.getenv("CHECK_INTERVAL_SECONDS", "120"))
     DATABASE_PATH: str = os.getenv("DATABASE_PATH", "alerts.db")
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")

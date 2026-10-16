@@ -12,6 +12,7 @@ from telegram.ext import (
 
 from .database import Database, Alert, AlertType
 from .alerts import AlertEngine
+from .service import parse_alert_spec, create_alerts
 from data.symbols import SymbolValidator, SymbolType
 from data.fetchers import PriceResult
 from config import config
@@ -111,10 +112,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    chat_id = update.effective_chat.id
-
-    if len(context.args) < 2:
+    if len(context.args) < 3:
         await update.message.reply_text(
             "❌ Usage: /add <symbol> <above|below> <price>\n"
             "Example: /add AAPL above 150\n"
@@ -124,152 +122,43 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     symbol = context.args[0].upper()
-    alert_type_str = context.args[1].lower()
-    price_str = context.args[2] if len(context.args) >= 3 else None
-
-    second_alert_type = None
-    second_price_str = None
-    if len(context.args) >= 5:
-        second_alert_type = context.args[3].lower()
-        second_price_str = context.args[4]
-    elif len(context.args) >= 3 and alert_type_str not in ("above", "below"):
-        second_alert_type = "auto"
-        second_price_str = context.args[2]
-        price_str = context.args[1]
-
-    def _parse_price(value: str) -> Optional[float]:
-        try:
-            target = float(value.replace(",", "").replace("$", ""))
-            if target <= 0:
-                raise ValueError("Price must be positive")
-            return target
-        except ValueError:
-            return None
-
-    target_price = _parse_price(price_str) if price_str else None
-    if target_price is None:
-        await update.message.reply_text("❌ Invalid price. Example: 150.50")
+    try:
+        specs = parse_alert_spec(context.args[1:])
+    except ValueError as e:
+        await update.message.reply_text(f"❌ {e}")
         return
 
-    if second_alert_type is not None or second_price_str is not None:
-        if second_alert_type == "auto":
-            second_target = _parse_price(second_price_str)
-            if second_target is None:
-                await update.message.reply_text(
-                    "❌ Invalid second price. Example: 150.50"
-                )
-                return
-            low = min(target_price, second_target)
-            high = max(target_price, second_target)
-            alert_type = AlertType.BELOW
-            target_price = low
-            second_alert_type = "above"
-            second_target = high
-        else:
-            if alert_type_str not in ("above", "below"):
-                await update.message.reply_text(
-                    "❌ Alert type must be 'above' or 'below'"
-                )
-                return
-            if second_alert_type not in ("above", "below"):
-                await update.message.reply_text(
-                    "❌ Second alert type must be 'above' or 'below'"
-                )
-                return
-            if second_alert_type == alert_type_str:
-                await update.message.reply_text(
-                    "❌ Range requires one 'above' and one 'below' alert"
-                )
-                return
-            second_target = _parse_price(second_price_str)
-            if second_target is None:
-                await update.message.reply_text(
-                    "❌ Invalid second price. Example: 150.50"
-                )
-                return
-            alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
-    else:
-        if alert_type_str not in ("above", "below"):
-            await update.message.reply_text(
-                "❌ Alert type must be 'above' or 'below'"
-            )
-            return
-        alert_type = AlertType.ABOVE if alert_type_str == "above" else AlertType.BELOW
-        second_target = None
-
-    symbol_info = SymbolValidator.identify(symbol)
-
-    if symbol_info.symbol_type == SymbolType.UNKNOWN:
+    if SymbolValidator.identify(symbol).symbol_type == SymbolType.UNKNOWN:
         await update.message.reply_text(
             f"⚠️ Unknown symbol type: {symbol}\nI'll try to fetch it anyway..."
         )
 
-    fetch_symbol = (
-        symbol_info.display_name
-        if symbol_info.symbol_type == SymbolType.CRYPTO
-        else symbol_info.normalized_symbol
-    )
-    result = engine.check_price_now(fetch_symbol)
-
-    if not result.success:
+    try:
+        created = create_alerts(
+            db,
+            engine.fetcher,
+            symbol,
+            specs,
+            user_id=update.effective_user.id,
+            chat_id=update.effective_chat.id,
+        )
+    except LookupError as e:
         await update.message.reply_text(
-            f"❌ Could not fetch price for {symbol}:\n{result.error}\n\n"
-            "Please check the symbol and try again."
+            f"❌ {e}\n\nPlease check the symbol and try again."
         )
         return
 
-    display_symbol = (
-        symbol_info.display_name
-        if symbol_info.symbol_type != SymbolType.UNKNOWN
-        else symbol
-    )
-
-    stored_symbol = (
-        symbol_info.display_name
-        if symbol_info.symbol_type == SymbolType.CRYPTO
-        else symbol_info.normalized_symbol
-    )
-    alert = db.add_alert(
-        user_id=user_id,
-        chat_id=chat_id,
-        symbol=stored_symbol,
-        alert_type=alert_type,
-        target_price=target_price,
-    )
-
-    second_alert = None
-    if second_target is not None:
-        second_alert_type_enum = (
-            AlertType.ABOVE if second_alert_type == "above" else AlertType.BELOW
-        )
-        second_alert = db.add_alert(
-            user_id=user_id,
-            chat_id=chat_id,
-            symbol=stored_symbol,
-            alert_type=second_alert_type_enum,
-            target_price=second_target,
-        )
-
-    arrow = "📈" if alert_type == AlertType.ABOVE else "📉"
-    price_fmt = format_price(result.price, result.currency)
-    target_fmt = format_price(target_price, result.currency)
-
-    response = (
-        f"✅ *Alert Created*\n\n"
-        f"#{alert.id} • {display_symbol}\n"
-        f"{arrow} Alert when price goes *{alert_type.value}* {target_fmt}\n"
-        f"💰 Current: {price_fmt}"
-    )
-
-    if second_alert is not None:
-        second_arrow = "📈" if second_alert.alert_type == AlertType.ABOVE else "📉"
-        second_target_fmt = format_price(second_target, result.currency)
+    result = created.price
+    response = "✅ *Alert Created*\n"
+    for alert in created.alerts:
+        arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
+        target_fmt = format_price(alert.target_price, result.currency)
         response += (
-            f"\n#{second_alert.id} • {display_symbol}\n"
-            f"{second_arrow} Alert when price goes *{second_alert.alert_type.value}* "
-            f"{second_target_fmt}"
+            f"\n#{alert.id} • {created.display_symbol}\n"
+            f"{arrow} Alert when price goes *{alert.alert_type.value}* {target_fmt}"
         )
 
+    response += f"\n💰 Current: {format_price(result.price, result.currency)}"
     if result.change_24h is not None:
         change_emoji = "🟢" if result.change_24h >= 0 else "🔴"
         response += f" {change_emoji} {result.change_24h:+.2f}%"

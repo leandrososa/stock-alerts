@@ -101,11 +101,30 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 /price NVDA                  # Check NVIDIA price
 ```
 
+## Command Line
+
+Alerts can also be managed from the command line. They are stored in the same
+database the bot uses, so the running bot picks them up and notifies you on Telegram.
+
+Set `TELEGRAM_CHAT_ID` (your Telegram user ID, e.g. from `@userinfobot`) or pass `--chat-id`:
+
+```bash
+python -m bot.cli add AAPL above 180
+python -m bot.cli add '$BTC' 48000 52000     # quote $ symbols in the shell
+python -m bot.cli list
+python -m bot.cli remove 5
+python -m bot.cli --chat-id 123456789 list
+
+# Inside the Docker container
+docker exec alert-bot python -m bot.cli --chat-id 123456789 add GGAL.BA below 500
+```
+
 ## Environment Variables
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `TELEGRAM_BOT_TOKEN` | ✅ | - | Your bot token from BotFather |
+| `TELEGRAM_CHAT_ID` | ❌ | - | Default chat ID for the command line (`bot.cli`) |
 | `CHECK_INTERVAL_SECONDS` | ❌ | 120 | How often to check prices (seconds) |
 | `DATABASE_PATH` | ❌ | alerts.db | SQLite database file path |
 | `LOG_LEVEL` | ❌ | INFO | Logging level (DEBUG, INFO, WARNING) |
