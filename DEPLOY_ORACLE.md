@@ -4,13 +4,9 @@ Complete guide to deploy the Price Alert Bot on Oracle Cloud Always Free tier.
 
 ## Why Oracle Cloud?
 
-| Feature | Oracle Cloud (Free) | Render (Free) | Railway |
-|---------|---------------------|---------------|---------|
-| **Uptime** | 24/7 always on | Sleeps after 15min | $5/month |
-| **CPU** | 4 ARM cores | 0.1 CPU | Shared |
-| **RAM** | 24 GB | 512 MB | Shared |
-| **Storage** | 200 GB | 1 GB | Ephemeral |
-| **Cost** | $0 forever | $0 | $5+/month |
+The Always Free tier runs 24/7, never sleeps and includes persistent block storage, which is all this bot needs. Since mid-2026 the free ARM allowance is 2 OCPUs and 12 GB of RAM in total (it used to be 4 OCPUs and 24 GB). One OCPU with 6 GB is plenty for this bot.
+
+> **Idle reclamation:** Oracle may reclaim Always Free instances that stay almost idle for 7 days. Upgrading your account to Pay As You Go removes this risk; you are still not charged as long as you stay within the Always Free limits.
 
 ---
 
@@ -82,8 +78,8 @@ Complete guide to deploy the Price Alert Bot on Oracle Cloud Always Free tier.
    **Shape (IMPORTANT - use ARM for free tier):**
    ```
    VM.Standard.A1.Flex
-   OCPUs: 4
-   Memory: 24 GB
+   OCPUs: 1      (Always Free max: 2)
+   Memory: 6 GB  (Always Free max: 12 GB)
    ```
 
    **SSH Key:**
@@ -93,7 +89,7 @@ Complete guide to deploy the Price Alert Bot on Oracle Cloud Always Free tier.
 
    **Boot Volume:**
    ```
-   Size: 200 GB (free tier includes this)
+   Size: 50 GB (Always Free includes 200 GB total; minimum is 47 GB)
    ```
 
 4. Click **Create**
@@ -435,7 +431,7 @@ After completing this guide, you'll have:
 │                                                         │
 │  Cost: $0/month forever                                 │
 │  Uptime: 24/7 always on                                 │
-│  Resources: 4 CPU, 24GB RAM, 200GB storage             │
+│  Resources: 1 OCPU, 6 GB RAM (ARM, Always Free)         │
 └─────────────────────────────────────────────────────────┘
 ```
 
