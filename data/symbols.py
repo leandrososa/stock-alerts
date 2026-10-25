@@ -88,6 +88,8 @@ class SymbolValidator:
         "ton": "the-open-network",
         "toncoin": "the-open-network",
         "kas": "kaspa",
+        "hbar": "hedera-hashgraph",
+        "hedera": "hedera-hashgraph",
         "kaspa": "kaspa",
         "fetti": "fetch-ai",
         "ocean": "ocean-protocol",

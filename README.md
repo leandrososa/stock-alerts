@@ -1,78 +1,71 @@
 # Price Alert Telegram Bot
 
-A free, self-hosted price alert bot for US stocks, Argentina stocks, and cryptocurrency.
+[![Tests](https://github.com/leandrososa/stock-alerts/actions/workflows/tests.yml/badge.svg)](https://github.com/leandrososa/stock-alerts/actions/workflows/tests.yml)
+
+A free, self-hosted Telegram bot that notifies you when US stocks, Argentine stocks (BYMA) or cryptocurrencies cross a price you choose.
 
 ## Features
 
-- **Unlimited alerts** on unlimited assets
-- **Three markets**: US stocks, Argentina (BYMA), Crypto
-- **Two alert types**: Price above / Price below
-- **Push notifications** via Telegram
-- **Free APIs**: Yahoo Finance + CoinGecko
+- Unlimited alerts on any number of assets
+- Three markets: US stocks, Argentina (BYMA) and crypto
+- "Above" and "below" alerts, or both at once as a price range
+- Push notifications through Telegram
+- Manage alerts from Telegram or from the command line
+- Free data sources: Yahoo Finance and CoinGecko
+- Single process with a SQLite database, no extra services needed
 
 ## Supported Assets
 
-| Market | Example Symbols | Source |
+| Market | Example symbols | Source |
 |--------|-----------------|--------|
-| 🇺🇸 US Stocks | `AAPL`, `TSLA`, `NVDA` | Yahoo Finance |
+| 🇺🇸 US stocks | `AAPL`, `TSLA`, `NVDA` | Yahoo Finance |
 | 🇦🇷 Argentina | `GGAL.BA`, `YPFD.BA`, `PAMP.BA` | Yahoo Finance |
 | 🪙 Crypto | `$BTC`, `$ETH`, `$SOL` | CoinGecko |
 
+Prefix crypto symbols with `$`. Common coins are recognized by ticker (`$BTC`, `$HBAR`, ...). For any other coin, use its CoinGecko ID, the last part of its CoinGecko URL (for example `$render-token`).
+
 ## Quick Start
 
-### 1. Create a Telegram Bot
+### Requirements
 
-1. Open Telegram and search for `@BotFather`
-2. Send `/newbot` and follow the instructions
-3. Save the **bot token** (looks like `123456789:ABCdefGHIjklMNOpqrsTUVwxyz`)
+- Python 3.10 or newer, or Docker
+- A Telegram account
 
-### 2. Run Locally
+### 1. Create a Telegram bot
+
+1. Open Telegram and start a chat with [@BotFather](https://t.me/BotFather).
+2. Send `/newbot` and follow the instructions.
+3. Copy the **bot token** (it looks like `123456789:ABCdefGHIjklMNOpqrsTUVwxyz`).
+
+### 2. Run locally
 
 ```bash
-# Clone or create the project
+git clone https://github.com/leandrososa/stock-alerts.git
 cd stock-alerts
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# or: venv\Scripts\activate  # Windows
-
-# Install dependencies
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-# Set environment variables
-cp .env.example .env
-# Edit .env and add your TELEGRAM_BOT_TOKEN
-
-# Run the bot
+cp .env.example .env            # then set TELEGRAM_BOT_TOKEN in .env
 python -m bot.main
 ```
 
-### 3. Deploy to Oracle Cloud (Free, 24/7)
+Open your bot in Telegram and send `/start`.
 
-**Recommended for production** - Oracle Cloud offers the best free tier with always-on instances.
+### 3. Run with Docker
 
-See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instructions.
+```bash
+docker build -t price-alert-bot .
+docker run -d \
+  --name alert-bot \
+  --restart unless-stopped \
+  --env-file .env \
+  -v "$(pwd)/storage:/app/storage" \
+  price-alert-bot
+```
 
-**Quick summary:**
-1. Create Oracle Cloud account (credit card for verification only)
-2. Create ARM instance (4 CPU, 24 GB RAM, 200 GB storage)
-3. SSH into instance
-4. Install Docker and run the bot
-
-### 4. Deploy to Render (Free, but sleeps)
-
-⚠️ **Not recommended** - Render's free tier sleeps after 15 min inactivity.
-
-1. Push this repo to GitHub
-2. Go to [Render.com](https://render.com) and sign up
-3. Click "New" → "Web Service"
-4. Connect your GitHub repo
-5. Configure:
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `python -m bot.main`
-   - **Environment Variable**: `TELEGRAM_BOT_TOKEN=your_token`
-6. Deploy!
+The database is stored in `./storage`, so alerts survive container restarts and rebuilds.
 
 ## Bot Commands
 
@@ -80,109 +73,122 @@ See [DEPLOY_ORACLE.md](./DEPLOY_ORACLE.md) for complete step-by-step instruction
 |---------|-------------|---------|
 | `/start` | Welcome message | `/start` |
 | `/help` | Show all commands | `/help` |
-| `/add` | Create an alert (supports ranges) | `/add AAPL above 150` |
-| `/list` | Show your alerts | `/list` |
+| `/add` | Create an alert or a price range | `/add AAPL above 150` |
+| `/list` (`/alerts`) | Show your active alerts | `/list` |
 | `/listgroup` | Show your alerts grouped by asset | `/listgroup` |
-| `/remove` | Delete an alert | `/remove 5` |
-| `/price` | Check current price | `/price TSLA` |
-| `/clear` | Delete all alerts | `/clear` |
+| `/remove` (`/delete`) | Delete an alert by ID | `/remove 5` |
+| `/clear` | Delete all your alerts | `/clear` |
+| `/price` (`/p`) | Check the current price | `/price TSLA` |
 | `/stats` | Bot statistics | `/stats` |
 
-## Examples
+### Examples
 
-```
-/add AAPL above 180          # US stock
-/add GGAL.BA below 500       # Argentina stock  
-/add $BTC above 50000        # Bitcoin
-/add $ETH below 3000         # Ethereum
-/add AAPL 160 140            # Range (auto below/above)
-/add $BTC above 52000 below 48000  # Range (explicit)
-/price $HBAR                 # Less common crypto (use $ prefix)
-/price NVDA                  # Check NVIDIA price
+```text
+/add AAPL above 180                  # US stock
+/add GGAL.BA below 500               # Argentine stock (price in ARS)
+/add $BTC above 50000                # Bitcoin
+/add $ETH below 3000                 # Ethereum
+/add AAPL 140 160                    # Range: below 140 and above 160
+/add $BTC above 52000 below 48000    # Range with explicit directions
+/price $HBAR                         # Less common crypto
+/price NVDA                          # NVIDIA price
 ```
 
 ## Command Line
 
-Alerts can also be managed from the command line. They are stored in the same
-database the bot uses, so the running bot picks them up and notifies you on Telegram.
+You can also manage alerts from the terminal. The CLI writes to the same database as the bot, so the running bot picks up new alerts and sends the notifications to Telegram.
 
-Set `TELEGRAM_CHAT_ID` (your Telegram user ID, e.g. from `@userinfobot`) or pass `--chat-id`:
+Set `TELEGRAM_CHAT_ID` to your Telegram user ID (you can get it from [@userinfobot](https://t.me/userinfobot)), or pass `--chat-id`:
 
 ```bash
 python -m bot.cli add AAPL above 180
-python -m bot.cli add '$BTC' 48000 52000     # quote $ symbols in the shell
+python -m bot.cli add '$BTC' 48000 52000    # quote $ symbols in the shell
 python -m bot.cli list
 python -m bot.cli remove 5
 python -m bot.cli --chat-id 123456789 list
+```
 
-# Inside the Docker container
+With Docker, run the same commands inside the container:
+
+```bash
 docker exec alert-bot python -m bot.cli --chat-id 123456789 add GGAL.BA below 500
 ```
 
-## Environment Variables
+## Configuration
+
+Settings are read from environment variables or from a `.env` file (see [.env.example](.env.example)).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `TELEGRAM_BOT_TOKEN` | ✅ | - | Your bot token from BotFather |
-| `TELEGRAM_CHAT_ID` | ❌ | - | Default chat ID for the command line (`bot.cli`) |
-| `CHECK_INTERVAL_SECONDS` | ❌ | 120 | How often to check prices (seconds) |
-| `DATABASE_PATH` | ❌ | alerts.db | SQLite database file path |
-| `LOG_LEVEL` | ❌ | INFO | Logging level (DEBUG, INFO, WARNING) |
-| `COINGECKO_API_KEY` | ❌ | - | CoinGecko API key for higher limits |
-| `COINGECKO_API_BASE_URL` | ❌ | - | CoinGecko API base URL (use `https://api.coingecko.com/api/v3` for Demo keys) |
-| `COINGECKO_API_KEY_TYPE` | ❌ | auto | CoinGecko key type: `demo`, `pro`, or `auto` |
+| `TELEGRAM_BOT_TOKEN` | Yes | – | Bot token from BotFather |
+| `TELEGRAM_CHAT_ID` | No | – | Default chat ID for the CLI |
+| `CHECK_INTERVAL_SECONDS` | No | `120` | How often prices are checked, in seconds |
+| `DATABASE_PATH` | No | `alerts.db` | SQLite database path (`/app/storage/alerts.db` in Docker) |
+| `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+| `COINGECKO_API_KEY` | No | – | CoinGecko API key for higher rate limits |
+| `COINGECKO_API_BASE_URL` | No | – | CoinGecko API URL. Use `https://api.coingecko.com/api/v3` for Demo keys |
+| `COINGECKO_API_KEY_TYPE` | No | `auto` | `demo`, `pro` or `auto` |
 
-## Architecture
+The bot works without a CoinGecko key. A free [Demo key](https://www.coingecko.com/en/api) gives you more reliable rate limits.
 
+## Deployment
+
+The bot uses long polling, so it needs a machine that stays on all the time but no public ports or domain. The best free option is the [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) tier: since mid-2026 it includes up to 2 ARM cores and 12 GB of RAM (down from 4 cores and 24 GB), which is far more than this bot needs. It never sleeps and keeps the SQLite database on a persistent disk. Oracle may reclaim Always Free instances that sit almost idle for a week; upgrading the account to Pay As You Go removes that risk, and you are still not charged while you stay within the free limits. If you'd rather avoid Oracle's sign-up and capacity issues, a small paid VPS (such as Hetzner, about €4/month) runs the same Docker setup. Free platforms that put apps to sleep, like Render's free tier, will miss alerts.
+
+See [DEPLOY_ORACLE.md](DEPLOY_ORACLE.md) for a step-by-step guide.
+
+## How It Works
+
+```text
+┌──────────────┐        ┌────────────────────┐        ┌─────────────────────┐
+│   Telegram   │ ◀────▶ │     Python bot     │ ◀────▶ │     Price APIs      │
+│ (your phone) │        │ - Command handlers │        │ - Yahoo (US, AR)    │
+└──────────────┘        │ - Alert checker    │        │ - CoinGecko (crypto)│
+                        │ - SQLite database  │        └─────────────────────┘
+                        └────────────────────┘
 ```
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
-│   Telegram      │────▶│   Python Bot     │────▶│  Price APIs     │
-│   (Your Phone)  │◀────│   (Free Hosting) │◀────│  - Yahoo (US/AR)│
-└─────────────────┘     └──────────────────┘     │  - CoinGecko    │
-                        │  - SQLite DB      │     └─────────────────┘
-                        │  - Alert Engine   │
-                        └──────────────────┘
-```
+
+Every `CHECK_INTERVAL_SECONDS`, the bot fetches the prices of all assets with active alerts. When an alert is triggered, it sends you a Telegram message and marks the alert as done.
 
 ## Data Freshness
 
-| Market | Update Frequency | Latency |
-|--------|------------------|---------|
-| US Stocks | Check interval | ~15 min delayed |
-| Argentina | Check interval | ~15 min delayed |
-| Crypto | Check interval | ~1-5 min |
+| Market | Typical delay |
+|--------|---------------|
+| US stocks | ~15 minutes |
+| Argentina | ~15 minutes |
+| Crypto | ~1–5 minutes |
 
-**Note**: Real-time stock data requires paid subscriptions. For most personal use cases, this free setup is sufficient.
+Real-time stock data requires paid subscriptions. For personal price alerts, the free data is usually enough.
 
-## Free Hosting Options
+## Limitations
 
-| Platform | Free Tier | Always-On? | Notes |
-|----------|-----------|------------|-------|
-| [Oracle Cloud](./DEPLOY_ORACLE.md) | 4 CPU + 24GB RAM | ✅ Yes | **Recommended** - Never sleeps |
-| [Render](https://render.com) | 750 hrs/month | ❌ Sleeps | Not suitable for alerts |
-| [Railway](https://railway.app) | $5/month | ✅ Yes | Not free anymore |
-| [Fly.io](https://fly.io) | ~$2-3/month | ✅ Yes | Small cost for 24/7 |
+- Yahoo Finance data is unofficial and may be delayed or briefly unavailable.
+- CoinGecko's free API has rate limits (about 30 calls per minute with a Demo key).
+- Alerts are only checked while the bot is running.
 
 ## Development
 
 ```bash
-# Install dev dependencies
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
-# Run with debug logging
-LOG_LEVEL=DEBUG python -m bot.main
-
-# Run tests (when available)
+# Run the tests (no network access or Telegram token needed)
 pytest
+
+# Run the bot with debug logging
+LOG_LEVEL=DEBUG python -m bot.main
 ```
 
-## Limitations
+Tests run automatically on GitHub Actions for every push and pull request.
 
-- Yahoo Finance data is unofficial and may have delays
-- CoinGecko free tier: 30 calls/minute
-- Argentina stocks via Yahoo Finance have ~15 min delay
-- Free hosting platforms may sleep after inactivity
+Project layout:
+
+```text
+bot/       Telegram handlers, alert checker, database and CLI
+data/      Price fetchers and symbol detection
+tests/     Test suite (pytest)
+config.py  Settings loaded from the environment
+```
 
 ## License
 
-MIT
+[MIT](LICENSE)

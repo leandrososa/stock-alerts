@@ -20,3 +20,6 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+
+# Docker volume
+storage/
