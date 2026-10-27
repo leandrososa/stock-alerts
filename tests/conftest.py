@@ -23,6 +23,9 @@ class FakeFetcher:
     def fetch_stock_price(self, symbol: str) -> PriceResult:
         return self._result(symbol)
 
+    async def fetch_price_async(self, symbol: str) -> PriceResult:
+        return self._result(symbol)
+
     def fetch_multiple_prices(self, symbols: list[str]) -> dict[str, PriceResult]:
         return {s: self._result(s) for s in symbols}
 

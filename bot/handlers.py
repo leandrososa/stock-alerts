@@ -1,8 +1,8 @@
+import asyncio
 import logging
-from datetime import datetime
 from typing import Optional
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -12,23 +12,32 @@ from telegram.ext import (
 
 from .database import Database, Alert, AlertType
 from .alerts import AlertEngine
-from .service import parse_alert_spec, create_alerts
-from data.symbols import SymbolValidator, SymbolType
-from data.fetchers import PriceResult
+from .service import (
+    ADD_USAGE,
+    parse_alert_spec,
+    create_alerts,
+    next_step_target,
+    storage_symbol,
+)
+from data.symbols import SymbolValidator, SymbolType, DOLLAR_RATES
 from config import config
 
 logger = logging.getLogger(__name__)
 
 db: Optional[Database] = None
 engine: Optional[AlertEngine] = None
+bot: Optional[Bot] = None
+
+STEP_PERCENT = 5
 
 
 def setup_handlers(
     application: Application, database: Database, alert_engine: AlertEngine
 ):
-    global db, engine
+    global db, engine, bot
     db = database
     engine = alert_engine
+    bot = application.bot
 
     application.add_handler(CommandHandler("start", cmd_start))
     application.add_handler(CommandHandler("help", cmd_help))
@@ -40,12 +49,12 @@ def setup_handlers(
     application.add_handler(CommandHandler("delete", cmd_remove))
     application.add_handler(CommandHandler("price", cmd_price))
     application.add_handler(CommandHandler("p", cmd_price))
+    application.add_handler(CommandHandler("dolar", cmd_dolar))
+    application.add_handler(CommandHandler("usd", cmd_dolar))
     application.add_handler(CommandHandler("clear", cmd_clear))
     application.add_handler(CommandHandler("stats", cmd_stats))
 
-    application.add_handler(
-        CallbackQueryHandler(callback_delete_alert, pattern=r"^delete_(\d+)$")
-    )
+    application.add_handler(CallbackQueryHandler(on_button))
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -56,11 +65,13 @@ Track prices for:
 • 🇺🇸 US Stocks \(AAPL, TSLA, etc\.\)
 • 🇦🇷 Argentina Stocks \(GGAL\.BA, YPFD\.BA\)
 • 🪙 Crypto \($BTC, $ETH, $SOL\)
+• 💵 Argentine dollar \(USD\.MEP, USD\.BLUE\)
 
 *Quick Start:*
 /add AAPL above 150 \- Alert when Apple goes above $150
-/add GGAL\.BA below 500 \- Alert when GGAL drops below 500 ARS
-/add $BTC above 50000 \- Alert when Bitcoin goes above $50k
+/add GGAL below 33\.5 30 above 45 \- Three alerts at once
+/add $BTC above 50000 repeat \- Alert every time Bitcoin crosses $50k
+/dolar \- Today's dollar rates
 
 Type /help for all commands\.
 """
@@ -72,11 +83,13 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 📚 *Available Commands:*
 
 *Alerts:*
-/add \<symbol\> \<above\|below\> \<price\>
-   Create a price alert
+/add \<symbol\> \<above\|below\> \<price\> \[price\.\.\.\] \[repeat\]
+   Create one or more price alerts
    Example: /add AAPL above 150
-   Range: /add AAPL above 150 below 120
-   Auto: /add AAPL 120 150 \(creates below\+above\)
+   Several: /add GGAL below 33\.5 30 above 45
+   Range: /add AAPL 120 150 \(creates below\+above\)
+   Repeat: /add $BTC above 50000 repeat
+   Repeating alerts notify you every time the price crosses the target
    Tip: for less common crypto, use $ prefix \(e\.g\. /add $HBAR 0\.06 0\.08\)
 
 /list or /alerts
@@ -99,6 +112,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
    Short: /p BTC
    Tip: /price $HBAR for less common crypto
 
+/dolar
+   Argentine dollar rates \(MEP, CCL, blue\.\.\.\)
+
 *Info:*
 /stats \- Bot statistics
 /help \- This message
@@ -107,23 +123,19 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 • US Stocks: AAPL, TSLA, NVDA\.\.\.
 • Argentina: GGAL\.BA, YPFD\.BA\.\.\.
 • Crypto: $BTC, $ETH, $SOL\.\.\.
+• Dollar: USD\.MEP, USD\.CCL, USD\.BLUE, USD\.OFICIAL\.\.\.
 """
     await update.message.reply_text(help_text, parse_mode="MarkdownV2")
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(context.args) < 3:
-        await update.message.reply_text(
-            "❌ Usage: /add <symbol> <above|below> <price>\n"
-            "Example: /add AAPL above 150\n"
-            "Range: /add AAPL above 150 below 120\n"
-            "Auto: /add AAPL 120 150"
-        )
+        await update.message.reply_text(f"❌ Usage: /add {ADD_USAGE}")
         return
 
     symbol = context.args[0].upper()
     try:
-        specs = parse_alert_spec(context.args[1:])
+        spec = parse_alert_spec(context.args[1:])
     except ValueError as e:
         await update.message.reply_text(f"❌ {e}")
         return
@@ -133,14 +145,18 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"⚠️ Unknown symbol type: {symbol}\nI'll try to fetch it anyway..."
         )
 
+    loop = asyncio.get_running_loop()
     try:
-        created = create_alerts(
-            db,
-            engine.fetcher,
-            symbol,
-            specs,
-            user_id=update.effective_user.id,
-            chat_id=update.effective_chat.id,
+        created = await loop.run_in_executor(
+            None,
+            lambda: create_alerts(
+                db,
+                engine.fetcher,
+                symbol,
+                spec,
+                user_id=update.effective_user.id,
+                chat_id=update.effective_chat.id,
+            ),
         )
     except LookupError as e:
         await update.message.reply_text(
@@ -149,21 +165,34 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     result = created.price
-    response = "✅ *Alert Created*\n"
+    count = len(created.alerts)
+    title = "Alert Created" if count == 1 else f"{count} Alerts Created"
+    response = f"✅ *{title}* • {created.display_symbol}\n"
     for alert in created.alerts:
-        arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
-        target_fmt = format_price(alert.target_price, result.currency)
-        response += (
-            f"\n#{alert.id} • {created.display_symbol}\n"
-            f"{arrow} Alert when price goes *{alert.alert_type.value}* {target_fmt}"
-        )
+        response += f"\n#{alert.id} {describe_target(alert, result.currency)}"
+        if alert.alert_type.is_met(alert.target_price, result.price):
+            response += " ⚠️ _already met_"
 
-    response += f"\n💰 Current: {format_price(result.price, result.currency)}"
+    response += f"\n\n💰 Current: {format_price(result.price, result.currency)}"
     if result.change_24h is not None:
         change_emoji = "🟢" if result.change_24h >= 0 else "🔴"
         response += f" {change_emoji} {result.change_24h:+.2f}%"
 
+    if spec.repeat:
+        response += "\n🔁 Repeating: you'll be notified every time the price crosses"
+
     await update.message.reply_text(response, parse_mode="Markdown")
+
+
+def describe_target(alert: Alert, currency: str) -> str:
+    """'📈 above $150.00' plus a 🔁 marker for repeating alerts."""
+    arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
+    text = f"{arrow} {alert.alert_type.value} {format_price(alert.target_price, currency)}"
+    if alert.repeat:
+        text += " 🔁"
+    if not alert.armed:
+        text += " _(waiting to re-arm)_"
+    return text
 
 
 async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -180,15 +209,16 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     for alert in alerts:
         symbol_info = SymbolValidator.identify(alert.symbol)
-        arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
+        currency = SymbolValidator.currency(alert.symbol)
 
         lines.append(
             f"#{alert.id} • {symbol_info.display_name}\n"
-            f"  {arrow} {alert.alert_type.value} ${alert.target_price:,.2f}\n"
+            f"  {describe_target(alert, currency)}\n"
             f"  📅 {alert.created_at.strftime('%Y-%m-%d %H:%M')}\n"
         )
 
-    lines.append(f"\n💡 Use /remove <id> to delete an alert")
+    lines.append("🔁 = repeating alert")
+    lines.append("💡 Use /remove <id> to delete an alert")
 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
@@ -215,16 +245,14 @@ async def cmd_listgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     for symbol, symbol_alerts in grouped_alerts.items():
         lines.append(f"*{display_names[symbol]}*")
+        currency = SymbolValidator.currency(symbol)
 
         for alert in symbol_alerts:
-            arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
-            lines.append(
-                f"  #{alert.id} {arrow} {alert.alert_type.value} "
-                f"${alert.target_price:,.2f}"
-            )
+            lines.append(f"  #{alert.id} {describe_target(alert, currency)}")
 
         lines.append("")
 
+    lines.append("🔁 = repeating alert")
     lines.append("💡 Use /remove <id> to delete an alert")
 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
@@ -282,48 +310,79 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def cmd_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if len(context.args) < 1:
-        await update.message.reply_text("❌ Usage: /price <symbol>")
-        return
-
-    symbol = context.args[0].upper()
+async def price_message(symbol: str) -> str:
+    """Price text for a symbol. Raises LookupError if the price is unavailable."""
     symbol_info = SymbolValidator.identify(symbol)
-
-    await update.message.chat.send_action("typing")
-
-    fetch_symbol = (
-        symbol_info.display_name
-        if symbol_info.symbol_type == SymbolType.CRYPTO
-        else symbol_info.normalized_symbol
-    )
-    result = engine.check_price_now(fetch_symbol)
+    result = await engine.fetcher.fetch_price_async(storage_symbol(symbol_info))
 
     if not result.success:
-        await update.message.reply_text(
-            f"❌ Could not fetch price for {symbol}:\n{result.error}"
-        )
-        return
-
-    display_symbol = symbol_info.display_name
-    price_fmt = format_price(result.price, result.currency)
+        raise LookupError(f"Could not fetch price for {symbol}:\n{result.error}")
 
     symbol_type_emoji = {
         SymbolType.US_STOCK: "🇺🇸",
         SymbolType.ARGENTINA_STOCK: "🇦🇷",
         SymbolType.CRYPTO: "🪙",
+        SymbolType.DOLLAR: "💵",
         SymbolType.UNKNOWN: "📊",
     }
-
     emoji = symbol_type_emoji.get(symbol_info.symbol_type, "📊")
 
-    response = f"{emoji} *{display_symbol}*\n💰 {price_fmt}"
+    response = (
+        f"{emoji} *{symbol_info.display_name}*\n"
+        f"💰 {format_price(result.price, result.currency)}"
+    )
 
     if result.change_24h is not None:
         change_emoji = "🟢" if result.change_24h >= 0 else "🔴"
         response += f" {change_emoji} {result.change_24h:+.2f}%"
 
+    if symbol_info.symbol_type == SymbolType.ARGENTINA_STOCK:
+        mep = await engine.fetcher.fetch_price_async("USD.MEP")
+        if mep.success:
+            response += (
+                f"\n💵 ≈ US$ {result.price / mep.price:,.2f} "
+                f"(MEP {format_price(mep.price, 'ARS')})"
+            )
+
+    return response
+
+
+async def cmd_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if len(context.args) < 1:
+        await update.message.reply_text("❌ Usage: /price <symbol>")
+        return
+
+    await update.message.chat.send_action("typing")
+
+    try:
+        response = await price_message(context.args[0].upper())
+    except LookupError as e:
+        await update.message.reply_text(f"❌ {e}")
+        return
+
     await update.message.reply_text(response, parse_mode="Markdown")
+
+
+async def cmd_dolar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.chat.send_action("typing")
+
+    loop = asyncio.get_running_loop()
+    try:
+        rates = await loop.run_in_executor(None, engine.fetcher.fetch_dollar_rates)
+    except Exception as e:
+        logger.error(f"Error fetching dollar rates: {e}")
+        await update.message.reply_text("❌ Could not fetch dollar rates right now.")
+        return
+
+    lines = ["💵 *Argentine Dollar* (sell price)\n"]
+    for name, (casa, display_name) in DOLLAR_RATES.items():
+        if casa in rates:
+            lines.append(
+                f"{display_name}: {format_price(rates[casa], 'ARS')}  `USD.{name}`"
+            )
+    lines.append("\n💡 Example: /add USD.MEP above 1600")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -345,46 +404,157 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(response, parse_mode="Markdown")
 
 
-async def callback_delete_alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    data = query.data or ""
+    user_id = update.effective_user.id
 
-    data = query.data
-
-    if data.startswith("delete_"):
-        alert_id = int(data.split("_")[1])
-        user_id = update.effective_user.id
-
-        if db.delete_alert(alert_id, user_id):
-            await query.edit_message_text(f"✅ Alert #{alert_id} deleted.")
-        else:
-            await query.edit_message_text(f"❌ Failed to delete alert #{alert_id}.")
-    elif data == "clear_cancel":
+    if data == "clear_cancel":
+        await query.answer()
         await query.edit_message_text("❌ Cancelled.")
-    elif data.startswith("clear_confirm_"):
-        user_id = int(data.split("_")[-1])
+        return
+
+    if data.startswith("clear_confirm_"):
+        if int(data.split("_")[-1]) != user_id:
+            await query.answer("These are not your alerts.", show_alert=True)
+            return
+        await query.answer()
         count = db.delete_all_user_alerts(user_id)
         await query.edit_message_text(f"✅ Deleted {count} alerts.")
+        return
+
+    action, _, raw_id = data.partition("_")
+    if not raw_id.isdigit():
+        await query.answer()
+        return
+
+    alert = db.get_alert(int(raw_id))
+    if alert is None:
+        await query.answer("This alert no longer exists.", show_alert=True)
+        return
+    if alert.user_id != user_id:
+        await query.answer("This is not your alert.", show_alert=True)
+        return
+
+    handler = {
+        "delete": _button_delete,
+        "rearm": _button_rearm,
+        "step": _button_step,
+        "price": _button_price,
+    }.get(action)
+    if handler is None:
+        await query.answer()
+        return
+    await handler(query, alert)
+
+
+async def _button_delete(query, alert: Alert):
+    await query.answer()
+    if db.delete_alert(alert.id, alert.user_id):
+        await query.edit_message_reply_markup(reply_markup=None)
+        await query.message.reply_text(f"🗑 Alert #{alert.id} deleted.")
+    else:
+        await query.message.reply_text(f"❌ Failed to delete alert #{alert.id}.")
+
+
+async def _button_rearm(query, alert: Alert):
+    if alert.is_active:
+        await query.answer("This alert is already active.")
+        return
+    await query.answer()
+    db.rearm_alert(alert.id)
+    currency = SymbolValidator.currency(alert.symbol)
+    back = "below" if alert.alert_type == AlertType.ABOVE else "above"
+    await query.edit_message_reply_markup(reply_markup=None)
+    await query.message.reply_text(
+        f"🔁 Alert #{alert.id} re-armed. Once the price moves back {back} "
+        f"{format_price(alert.target_price, currency)}, I'll notify you the "
+        f"next time it crosses it again."
+    )
+
+
+async def _button_step(query, alert: Alert):
+    await query.answer()
+    result = await engine.fetcher.fetch_price_async(alert.symbol)
+    if not result.success:
+        await query.message.reply_text(
+            f"❌ Could not fetch price for {alert.symbol}. Try again later."
+        )
+        return
+
+    target = next_step_target(
+        alert.alert_type, alert.target_price, result.price, STEP_PERCENT
+    )
+    new_alert = db.add_alert(
+        user_id=alert.user_id,
+        chat_id=alert.chat_id,
+        symbol=alert.symbol,
+        alert_type=alert.alert_type,
+        target_price=target,
+        repeat=alert.repeat,
+    )
+    display_name = SymbolValidator.identify(alert.symbol).display_name
+    await query.edit_message_reply_markup(reply_markup=None)
+    await query.message.reply_text(
+        f"✅ #{new_alert.id} • {display_name} "
+        f"{describe_target(new_alert, result.currency)}\n"
+        f"💰 Current: {format_price(result.price, result.currency)}",
+        parse_mode="Markdown",
+    )
+
+
+async def _button_price(query, alert: Alert):
+    await query.answer()
+    try:
+        response = await price_message(alert.symbol)
+    except LookupError as e:
+        await query.message.reply_text(f"❌ {e}")
+        return
+    await query.message.reply_text(response, parse_mode="Markdown")
+
+
+def notification_keyboard(alert: Alert) -> InlineKeyboardMarkup:
+    if alert.alert_type == AlertType.ABOVE:
+        step_label = f"📈 New at +{STEP_PERCENT}%"
+    else:
+        step_label = f"📉 New at -{STEP_PERCENT}%"
+
+    if alert.repeat:
+        first = InlineKeyboardButton("🗑 Delete", callback_data=f"delete_{alert.id}")
+    else:
+        first = InlineKeyboardButton("🔁 Re-arm", callback_data=f"rearm_{alert.id}")
+
+    return InlineKeyboardMarkup(
+        [
+            [first, InlineKeyboardButton(step_label, callback_data=f"step_{alert.id}")],
+            [InlineKeyboardButton("💰 Price", callback_data=f"price_{alert.id}")],
+        ]
+    )
 
 
 async def send_alert_notification(alert: Alert, current_price: float):
     symbol_info = SymbolValidator.identify(alert.symbol)
+    currency = SymbolValidator.currency(alert.symbol)
 
     arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
 
     message = (
-        r"🔔 *Price Alert Triggered\!*" + "\n\n"
+        "🔔 *Price Alert Triggered!*\n\n"
         f"#{alert.id} • {symbol_info.display_name}\n"
-        f"{arrow} Went *{alert.alert_type.value}* ${alert.target_price:,.2f}\n"
-        f"💰 Current: ${current_price:,.2f}"
+        f"{arrow} Went *{alert.alert_type.value}* "
+        f"{format_price(alert.target_price, currency)}\n"
+        f"💰 Current: {format_price(current_price, currency)}"
     )
+    if alert.repeat:
+        message += "\n🔁 Repeating: I'll notify you again the next time it crosses"
 
     try:
-        from telegram import Bot
-
-        bot = Bot(token=config.TELEGRAM_BOT_TOKEN)
-        await bot.send_message(
-            chat_id=alert.chat_id, text=message, parse_mode="Markdown"
+        sender = bot or Bot(token=config.TELEGRAM_BOT_TOKEN)
+        await sender.send_message(
+            chat_id=alert.chat_id,
+            text=message,
+            parse_mode="Markdown",
+            reply_markup=notification_keyboard(alert),
         )
     except Exception as e:
         logger.error(f"Failed to send notification: {e}")

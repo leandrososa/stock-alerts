@@ -8,6 +8,7 @@ class SymbolType(Enum):
     US_STOCK = "us_stock"
     ARGENTINA_STOCK = "argentina_stock"
     CRYPTO = "crypto"
+    DOLLAR = "dollar"
     UNKNOWN = "unknown"
 
 
@@ -18,6 +19,19 @@ class SymbolInfo:
     symbol_type: SymbolType
     normalized_symbol: str
     coingecko_id: Optional[str] = None
+
+
+# Argentine dollar rates: symbol name -> (dolarapi.com "casa", display name)
+DOLLAR_RATES = {
+    "OFICIAL": ("oficial", "Dólar Oficial"),
+    "BLUE": ("blue", "Dólar Blue"),
+    "MEP": ("bolsa", "Dólar MEP"),
+    "CCL": ("contadoconliqui", "Dólar CCL"),
+    "MAYORISTA": ("mayorista", "Dólar Mayorista"),
+    "CRIPTO": ("cripto", "Dólar Cripto"),
+    "TARJETA": ("tarjeta", "Dólar Tarjeta"),
+}
+DOLLAR_PREFIX = "USD."
 
 
 class SymbolValidator:
@@ -115,6 +129,18 @@ class SymbolValidator:
         symbol = symbol.strip().upper()
         original = symbol
 
+        # USD.MEP, DOLAR.MEP, USD/MEP... A prefix is required because names
+        # like CCL are also US tickers.
+        dollar = re.match(r"^(?:USD|DOLAR)[./](\w+)$", symbol)
+        if dollar and dollar.group(1) in DOLLAR_RATES:
+            name = dollar.group(1)
+            return SymbolInfo(
+                symbol=original,
+                display_name=DOLLAR_RATES[name][1],
+                symbol_type=SymbolType.DOLLAR,
+                normalized_symbol=DOLLAR_PREFIX + name,
+            )
+
         if symbol.endswith(cls.ARGENTINA_SUFFIX):
             return SymbolInfo(
                 symbol=original,
@@ -152,6 +178,12 @@ class SymbolValidator:
     @classmethod
     def is_crypto(cls, symbol: str) -> bool:
         return cls.identify(symbol).symbol_type == SymbolType.CRYPTO
+
+    @classmethod
+    def currency(cls, symbol: str) -> str:
+        """Currency the asset is quoted in."""
+        kind = cls.identify(symbol).symbol_type
+        return "ARS" if kind in (SymbolType.ARGENTINA_STOCK, SymbolType.DOLLAR) else "USD"
 
     @classmethod
     def is_argentina(cls, symbol: str) -> bool:

@@ -63,3 +63,58 @@ def test_symbols_and_stats(db):
         "unique_users": 2,
         "unique_symbols": 1,
     }
+
+
+def test_repeat_and_arm_state(db):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 150.0, repeat=True)
+    assert alert.repeat and alert.armed
+
+    assert db.disarm_alert(alert.id)
+    stored = db.get_alert(alert.id)
+    assert stored.is_active and not stored.armed
+    assert stored.triggered_at is not None
+
+    assert db.arm_alert(alert.id)
+    assert db.get_alert(alert.id).armed
+
+
+def test_rearm_reactivates_disarmed(db):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 150.0)
+    db.deactivate_alert(alert.id)
+
+    assert db.rearm_alert(alert.id)
+    stored = db.get_alert(alert.id)
+    assert stored.is_active and not stored.armed and not stored.repeat
+
+
+def test_migrates_old_database(tmp_path):
+    import sqlite3
+
+    from bot.database import Database
+
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute("""
+        CREATE TABLE alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            chat_id INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            alert_type TEXT NOT NULL,
+            target_price REAL NOT NULL,
+            created_at TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            triggered_at TEXT
+        )
+    """)
+    conn.execute(
+        "INSERT INTO alerts (user_id, chat_id, symbol, alert_type, target_price, created_at)"
+        " VALUES (1, 1, 'AAPL', 'above', 150, '2026-01-01T00:00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    old = db.get_user_alerts(1)[0]
+    assert not old.repeat and old.armed
+    assert db.add_alert(1, 1, "TSLA", AlertType.BELOW, 200.0, repeat=True).repeat

@@ -2,13 +2,24 @@ from dataclasses import dataclass
 
 from .database import Database, Alert, AlertType
 from data.fetchers import PriceFetcher, PriceResult
-from data.symbols import SymbolValidator, SymbolType
+from data.symbols import SymbolInfo, SymbolValidator, SymbolType
 
 ADD_USAGE = (
-    "<symbol> <above|below> <price>\n"
-    "Range: <symbol> above 150 below 120\n"
-    "Auto: <symbol> 120 150 (creates below+above)"
+    "<symbol> <above|below> <price> [price...] [repeat]\n"
+    "Several: <symbol> below 120 110 above 150\n"
+    "Range: <symbol> 120 150 (creates below+above)\n"
+    "Add 'repeat' to keep the alerts after they fire"
 )
+
+DIRECTIONS = {"above": AlertType.ABOVE, "below": AlertType.BELOW}
+REPEAT_WORDS = {"repeat", "always"}
+MAX_ALERTS_PER_COMMAND = 20
+
+
+@dataclass
+class AlertSpec:
+    targets: list[tuple[AlertType, float]]
+    repeat: bool = False
 
 
 @dataclass
@@ -22,58 +33,95 @@ def _parse_price(value: str) -> float:
     try:
         target = float(value.replace(",", "").replace("$", ""))
     except ValueError:
-        target = 0
+        raise ValueError(
+            f"Expected 'above', 'below' or a price, got '{value}'. "
+            "Example: above 150.50"
+        )
     if target <= 0:
         raise ValueError(f"Invalid price '{value}'. Example: 150.50")
     return target
 
 
-def _parse_type(value: str) -> AlertType:
-    try:
-        return AlertType(value.lower())
-    except ValueError:
-        raise ValueError("Alert type must be 'above' or 'below'")
+def parse_alert_spec(args: list[str]) -> AlertSpec:
+    """Parse the arguments after the symbol.
 
-
-def parse_alert_spec(args: list[str]) -> list[tuple[AlertType, float]]:
-    """Parse the arguments after the symbol into (type, price) pairs.
-
-    Accepts '<type> <price>', '<type> <price> <type> <price>' or '<price> <price>'.
+    A direction applies to every price after it, until the next direction:
+    'below 33.5 43.3 above 79.4' creates three alerts. Two bare prices
+    ('120 150') create a range: below the lower and above the higher.
+    'repeat' anywhere keeps the alerts active after they fire.
     """
+    repeat = any(arg.lower() in REPEAT_WORDS for arg in args)
+    args = [arg for arg in args if arg.lower() not in REPEAT_WORDS]
+
     if len(args) < 2:
         raise ValueError(f"Usage: {ADD_USAGE}")
 
-    if len(args) >= 4:
-        specs = [
-            (_parse_type(args[0]), _parse_price(args[1])),
-            (_parse_type(args[2]), _parse_price(args[3])),
-        ]
-        if specs[0][0] == specs[1][0]:
-            raise ValueError("Range requires one 'above' and one 'below' alert")
-        return specs
+    if args[0].lower() not in DIRECTIONS:
+        prices = [_parse_price(arg) for arg in args]
+        if len(prices) != 2:
+            raise ValueError(
+                "Start with 'above' or 'below' to add several alerts, "
+                "e.g. below 120 110 above 150"
+            )
+        low, high = sorted(prices)
+        return AlertSpec([(AlertType.BELOW, low), (AlertType.ABOVE, high)], repeat)
 
-    if args[0].lower() not in ("above", "below"):
-        low, high = sorted((_parse_price(args[0]), _parse_price(args[1])))
-        return [(AlertType.BELOW, low), (AlertType.ABOVE, high)]
+    targets: list[tuple[AlertType, float]] = []
+    direction = None
+    waiting_for_price = False
+    for arg in args:
+        if arg.lower() in DIRECTIONS:
+            if waiting_for_price:
+                raise ValueError(f"'{direction.value}' needs at least one price")
+            direction = DIRECTIONS[arg.lower()]
+            waiting_for_price = True
+        else:
+            targets.append((direction, _parse_price(arg)))
+            waiting_for_price = False
+    if waiting_for_price:
+        raise ValueError(f"'{direction.value}' needs at least one price")
 
-    return [(_parse_type(args[0]), _parse_price(args[1]))]
+    targets = list(dict.fromkeys(targets))  # drop duplicates, keep order
+    if len(targets) > MAX_ALERTS_PER_COMMAND:
+        raise ValueError(f"At most {MAX_ALERTS_PER_COMMAND} alerts per command")
+    return AlertSpec(targets, repeat)
+
+
+def round_price(price: float) -> float:
+    """Round to 2 decimals, or 4 significant digits for prices below 1."""
+    if price >= 1:
+        return round(price, 2)
+    return float(f"{price:.4g}")
+
+
+def next_step_target(
+    alert_type: AlertType, target: float, current: float, percent: float = 5
+) -> float:
+    """Target for a follow-up alert, `percent` beyond the target or the
+    current price, whichever is further along."""
+    if alert_type == AlertType.ABOVE:
+        return round_price(max(target, current) * (1 + percent / 100))
+    return round_price(min(target, current) * (1 - percent / 100))
+
+
+def storage_symbol(symbol_info: SymbolInfo) -> str:
+    """Symbol as stored in the database and passed to the fetcher."""
+    if symbol_info.symbol_type == SymbolType.CRYPTO:
+        return symbol_info.display_name
+    return symbol_info.normalized_symbol
 
 
 def create_alerts(
     db: Database,
     fetcher: PriceFetcher,
     symbol: str,
-    specs: list[tuple[AlertType, float]],
+    spec: AlertSpec,
     user_id: int,
     chat_id: int,
 ) -> CreatedAlerts:
     """Validate the symbol against a live price and store the alerts."""
     symbol_info = SymbolValidator.identify(symbol)
-    stored_symbol = (
-        symbol_info.display_name
-        if symbol_info.symbol_type == SymbolType.CRYPTO
-        else symbol_info.normalized_symbol
-    )
+    stored_symbol = storage_symbol(symbol_info)
 
     result = fetcher.fetch_price(stored_symbol)
     if not result.success:
@@ -91,7 +139,8 @@ def create_alerts(
             symbol=stored_symbol,
             alert_type=alert_type,
             target_price=target_price,
+            repeat=spec.repeat,
         )
-        for alert_type, target_price in specs
+        for alert_type, target_price in spec.targets
     ]
     return CreatedAlerts(display_symbol, result, alerts)

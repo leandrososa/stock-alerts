@@ -15,6 +15,11 @@ class AlertType(Enum):
     ABOVE = "above"
     BELOW = "below"
 
+    def is_met(self, target: float, price: float) -> bool:
+        if self == AlertType.ABOVE:
+            return price >= target
+        return price <= target
+
 
 @dataclass
 class Alert:
@@ -27,6 +32,10 @@ class Alert:
     created_at: datetime
     is_active: bool = True
     triggered_at: Optional[datetime] = None
+    # Repeating alerts stay active after they fire. They are disarmed until the
+    # price moves back past the target, then they can fire again.
+    repeat: bool = False
+    armed: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -41,6 +50,8 @@ class Alert:
             "triggered_at": self.triggered_at.isoformat()
             if self.triggered_at
             else None,
+            "repeat": self.repeat,
+            "armed": self.armed,
         }
 
 
@@ -68,9 +79,17 @@ class Database:
                 target_price REAL NOT NULL,
                 created_at TEXT NOT NULL,
                 is_active INTEGER DEFAULT 1,
-                triggered_at TEXT
+                triggered_at TEXT,
+                repeat INTEGER DEFAULT 0,
+                armed INTEGER DEFAULT 1
             )
         """)
+
+        # Databases created before repeating alerts existed lack these columns.
+        columns = {row["name"] for row in cursor.execute("PRAGMA table_info(alerts)")}
+        for column in ("repeat INTEGER DEFAULT 0", "armed INTEGER DEFAULT 1"):
+            if column.split()[0] not in columns:
+                cursor.execute(f"ALTER TABLE alerts ADD COLUMN {column}")
 
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_alerts_user_id ON alerts(user_id)
@@ -95,6 +114,7 @@ class Database:
         symbol: str,
         alert_type: AlertType,
         target_price: float,
+        repeat: bool = False,
     ) -> Alert:
         conn = self._get_connection()
         cursor = conn.cursor()
@@ -103,8 +123,9 @@ class Database:
 
         cursor.execute(
             """
-            INSERT INTO alerts (user_id, chat_id, symbol, alert_type, target_price, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO alerts
+                (user_id, chat_id, symbol, alert_type, target_price, created_at, repeat)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
             (
                 user_id,
@@ -113,6 +134,7 @@ class Database:
                 alert_type.value,
                 target_price,
                 now.isoformat(),
+                int(repeat),
             ),
         )
 
@@ -132,6 +154,7 @@ class Database:
             alert_type=alert_type,
             target_price=target_price,
             created_at=now,
+            repeat=repeat,
         )
 
     def get_alert(self, alert_id: int) -> Optional[Alert]:
@@ -221,6 +244,29 @@ class Database:
 
         return affected > 0
 
+    def disarm_alert(self, alert_id: int) -> bool:
+        """Record that a repeating alert fired and wait for it to re-arm."""
+        return self._update(
+            "UPDATE alerts SET armed = 0, triggered_at = ? WHERE id = ?",
+            (datetime.utcnow().isoformat(), alert_id),
+        )
+
+    def arm_alert(self, alert_id: int) -> bool:
+        return self._update("UPDATE alerts SET armed = 1 WHERE id = ?", (alert_id,))
+
+    def rearm_alert(self, alert_id: int) -> bool:
+        """Reactivate a fired alert. It fires again after the price crosses back."""
+        return self._update(
+            "UPDATE alerts SET is_active = 1, armed = 0 WHERE id = ?", (alert_id,)
+        )
+
+    def _update(self, sql: str, params: tuple) -> bool:
+        conn = self._get_connection()
+        affected = conn.execute(sql, params).rowcount
+        conn.commit()
+        conn.close()
+        return affected > 0
+
     def delete_alert(self, alert_id: int, user_id: int) -> bool:
         conn = self._get_connection()
         cursor = conn.cursor()
@@ -306,4 +352,6 @@ class Database:
             triggered_at=datetime.fromisoformat(row["triggered_at"])
             if row["triggered_at"]
             else None,
+            repeat=bool(row["repeat"]),
+            armed=bool(row["armed"]),
         )

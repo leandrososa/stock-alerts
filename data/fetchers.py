@@ -2,11 +2,14 @@ from dataclasses import dataclass
 from typing import Optional
 import logging
 import asyncio
+import time
 
-from .symbols import SymbolValidator, SymbolType
+from .symbols import SymbolValidator, SymbolType, DOLLAR_RATES, DOLLAR_PREFIX
 from config import config
 
 logger = logging.getLogger(__name__)
+
+DOLAR_API_URL = "https://dolarapi.com/v1/dolares"
 
 
 @dataclass
@@ -28,6 +31,9 @@ class PriceFetcher:
         self._coingecko = None
         self._last_crypto_fetch = {}
         self._crypto_cache_duration = 30
+        self._dollar_rates: dict[str, float] = {}
+        self._dollar_rates_at = 0.0
+        self._dollar_cache_seconds = 60
 
     def _get_yfinance(self):
         if self._yfinance is None:
@@ -295,9 +301,47 @@ class PriceFetcher:
             logger.error(f"Error fetching crypto price for {symbol}: {e}")
             return PriceResult(symbol=symbol, price=None, currency="USD", error=str(e))
 
+    def fetch_dollar_rates(self) -> dict[str, float]:
+        """Sell prices in ARS by dolarapi "casa" (oficial, blue, bolsa...)."""
+        if time.monotonic() - self._dollar_rates_at < self._dollar_cache_seconds:
+            return self._dollar_rates
+
+        import requests
+
+        response = requests.get(DOLAR_API_URL, timeout=15)
+        response.raise_for_status()
+        self._dollar_rates = {
+            item["casa"]: float(item["venta"])
+            for item in response.json()
+            if item.get("venta") is not None
+        }
+        self._dollar_rates_at = time.monotonic()
+        return self._dollar_rates
+
+    def fetch_dollar_price(self, symbol: str) -> PriceResult:
+        """Price of an Argentine dollar rate such as USD.MEP, in ARS."""
+        name = symbol.upper().removeprefix(DOLLAR_PREFIX)
+        casa = DOLLAR_RATES[name][0] if name in DOLLAR_RATES else None
+        try:
+            price = self.fetch_dollar_rates().get(casa)
+        except Exception as e:
+            logger.error(f"Error fetching dollar rates: {e}")
+            return PriceResult(symbol=symbol, price=None, currency="ARS", error=str(e))
+
+        if price is None:
+            return PriceResult(
+                symbol=symbol,
+                price=None,
+                currency="ARS",
+                error=f"No dollar rate for {symbol}",
+            )
+        return PriceResult(symbol=symbol, price=price, currency="ARS")
+
     def fetch_price(self, symbol: str) -> PriceResult:
         info = SymbolValidator.identify(symbol)
 
+        if info.symbol_type == SymbolType.DOLLAR:
+            return self.fetch_dollar_price(info.normalized_symbol)
         if info.symbol_type == SymbolType.CRYPTO:
             return self.fetch_crypto_price(info.coingecko_id or symbol)
         elif info.symbol_type in (SymbolType.US_STOCK, SymbolType.ARGENTINA_STOCK):
@@ -321,6 +365,8 @@ class PriceFetcher:
             info = SymbolValidator.identify(symbol)
             if info.symbol_type == SymbolType.CRYPTO:
                 crypto_symbols.append((symbol, info.coingecko_id or symbol.lower()))
+            elif info.symbol_type == SymbolType.DOLLAR:
+                results[symbol] = self.fetch_dollar_price(info.normalized_symbol)
             else:
                 stock_symbols.append(info.normalized_symbol)
 
