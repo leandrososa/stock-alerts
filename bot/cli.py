@@ -5,6 +5,7 @@ sent to the given Telegram chat when they trigger.
 
     python -m bot.cli add AAPL above 150
     python -m bot.cli add '$BTC' 48000 52000
+    python -m bot.cli add GGAL below 33.5 30 above 45 repeat
     python -m bot.cli list
     python -m bot.cli remove 5
 """
@@ -31,6 +32,12 @@ def cmd_add(db: Database, chat_id: int, args: argparse.Namespace):
         print(
             f"Created #{alert.id} {created.display_symbol} "
             f"{alert.alert_type.value} {format_price(alert.target_price, currency)}"
+            + (" (repeat)" if alert.repeat else "")
+            + (
+                " (already met)"
+                if alert.alert_type.is_met(alert.target_price, created.price.price)
+                else ""
+            )
         )
     print(f"Current: {format_price(created.price.price, currency)}")
 
@@ -44,7 +51,7 @@ def cmd_list(db: Database, chat_id: int, args: argparse.Namespace):
     for alert in alerts:
         print(
             f"#{alert.id:<5} {alert.symbol:<10} {alert.alert_type.value:<6} "
-            f"{alert.target_price:,.2f}"
+            f"{alert.target_price:,.2f}" + (" (repeat)" if alert.repeat else "")
         )
 
 

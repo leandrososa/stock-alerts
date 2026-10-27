@@ -8,7 +8,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from .database import Database, Alert, AlertType
 from data.fetchers import PriceFetcher, PriceResult
-from data.symbols import SymbolValidator
+from data.symbols import SymbolValidator, SymbolType
 from config import config
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,11 @@ class AlertEngine:
                 if not result.success:
                     continue
 
-                if self._should_trigger(alert, result.price):
+                if not alert.armed:
+                    if self._should_rearm(alert, result.price):
+                        self.db.arm_alert(alert.id)
+                        logger.info(f"Re-armed alert {alert.id}")
+                elif self._should_trigger(alert, result.price):
                     triggered.append((alert, result.price))
 
             for alert, price in triggered:
@@ -86,21 +90,21 @@ class AlertEngine:
         results = {}
 
         crypto_symbols = []
-        stock_symbols = []
+        other_symbols = []
 
         for symbol in symbols:
             info = SymbolValidator.identify(symbol)
-            if info.symbol_type.value == "crypto":
+            if info.symbol_type == SymbolType.CRYPTO:
                 crypto_symbols.append(symbol)
             else:
-                stock_symbols.append(symbol)
+                other_symbols.append(symbol)
 
-        if stock_symbols:
+        if other_symbols:
             loop = asyncio.get_event_loop()
-            for symbol in stock_symbols:
+            for symbol in other_symbols:
                 try:
                     result = await loop.run_in_executor(
-                        None, self.fetcher.fetch_stock_price, symbol
+                        None, self.fetcher.fetch_price, symbol
                     )
                     results[symbol] = result
                 except Exception as e:
@@ -126,15 +130,22 @@ class AlertEngine:
         return results
 
     def _should_trigger(self, alert: Alert, current_price: float) -> bool:
+        return alert.alert_type.is_met(alert.target_price, current_price)
+
+    def _should_rearm(self, alert: Alert, current_price: float) -> bool:
+        margin = config.REARM_MARGIN_PERCENT / 100
         if alert.alert_type == AlertType.ABOVE:
-            return current_price >= alert.target_price
+            return current_price < alert.target_price * (1 - margin)
         else:
-            return current_price <= alert.target_price
+            return current_price > alert.target_price * (1 + margin)
 
     async def _trigger_alert(self, alert: Alert, current_price: float):
         logger.info(f"Triggering alert {alert.id}: {alert.symbol} at {current_price}")
 
-        self.db.deactivate_alert(alert.id)
+        if alert.repeat:
+            self.db.disarm_alert(alert.id)
+        else:
+            self.db.deactivate_alert(alert.id)
 
         if self.notification_callback:
             await self.notification_callback(alert, current_price)

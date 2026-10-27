@@ -41,7 +41,7 @@ def test_remove_missing_alert(run_cli, capsys):
 
 def test_add_invalid_spec(run_cli, capsys):
     assert run_cli("add", "AAPL", "sideways", "180", "below", "100") == 1
-    assert "above' or 'below" in capsys.readouterr().err
+    assert "got 'sideways'" in capsys.readouterr().err
 
 
 def test_add_unknown_price(run_cli, capsys):
@@ -58,3 +58,21 @@ def test_chat_id_required(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "")
     with pytest.raises(SystemExit):
         cli.main(["list"])
+
+
+def test_add_several_repeating(run_cli, capsys):
+    assert run_cli("add", "AAPL", "below", "150", "140", "above", "200", "repeat") == 0
+    out = capsys.readouterr().out
+    assert "Created #1 AAPL below $150.00 (repeat)" in out
+    assert "Created #2 AAPL below $140.00 (repeat)" in out
+    assert "Created #3 AAPL above $200.00 (repeat)" in out
+
+    assert run_cli("list") == 0
+    assert capsys.readouterr().out.count("(repeat)") == 3
+
+
+def test_add_warns_when_already_met(run_cli, capsys):
+    assert run_cli("add", "AAPL", "below", "180", "150") == 0
+    out = capsys.readouterr().out
+    assert "below $180.00 (already met)" in out
+    assert "below $150.00\n" in out

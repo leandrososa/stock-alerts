@@ -15,6 +15,8 @@ logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
     handlers=[logging.StreamHandler(sys.stdout)],
 )
+# httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +47,12 @@ def main():
             [
                 BotCommand("start", "Welcome message"),
                 BotCommand("help", "Show all commands"),
-                BotCommand("add", "Create a price alert"),
+                BotCommand("add", "Create one or more price alerts"),
                 BotCommand("list", "Show your alerts"),
                 BotCommand("listgroup", "Show alerts grouped by asset"),
                 BotCommand("remove", "Delete an alert by ID"),
                 BotCommand("price", "Check current price"),
+                BotCommand("dolar", "Argentine dollar rates"),
                 BotCommand("clear", "Delete all alerts"),
                 BotCommand("stats", "Bot statistics"),
             ]

@@ -50,3 +50,31 @@ def test_helpers():
     assert not SymbolValidator.is_crypto("AAPL")
     assert SymbolValidator.is_argentina("GGAL.BA")
     assert SymbolValidator.get_coingecko_id("AAPL") is None
+
+
+@pytest.mark.parametrize(
+    "symbol, normalized, display",
+    [
+        ("USD.MEP", "USD.MEP", "Dólar MEP"),
+        ("usd.ccl", "USD.CCL", "Dólar CCL"),
+        ("DOLAR.BLUE", "USD.BLUE", "Dólar Blue"),
+        ("usd/oficial", "USD.OFICIAL", "Dólar Oficial"),
+    ],
+)
+def test_dollar_rates(symbol, normalized, display):
+    info = SymbolValidator.identify(symbol)
+    assert info.symbol_type == SymbolType.DOLLAR
+    assert info.normalized_symbol == normalized
+    assert info.display_name == display
+
+
+def test_dollar_names_without_prefix_are_stocks():
+    assert SymbolValidator.identify("CCL").symbol_type == SymbolType.US_STOCK
+    assert SymbolValidator.identify("USD.FOO").symbol_type == SymbolType.UNKNOWN
+
+
+def test_currency():
+    assert SymbolValidator.currency("AAPL") == "USD"
+    assert SymbolValidator.currency("$BTC") == "USD"
+    assert SymbolValidator.currency("GGAL.BA") == "ARS"
+    assert SymbolValidator.currency("USD.MEP") == "ARS"

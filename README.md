@@ -7,9 +7,11 @@ A free, self-hosted Telegram bot that notifies you when US stocks, Argentine sto
 ## Features
 
 - Unlimited alerts on any number of assets
-- Three markets: US stocks, Argentina (BYMA) and crypto
-- "Above" and "below" alerts, or both at once as a price range
-- Push notifications through Telegram
+- Four markets: US stocks, Argentina (BYMA), crypto and Argentine dollar rates (MEP, CCL, blue...)
+- "Above" and "below" alerts, several at once in a single command
+- Repeating alerts that notify you every time the price crosses the target
+- Push notifications through Telegram, with buttons to re-arm, set the next level or check the price
+- BYMA prices also shown in US dollars at the MEP rate
 - Manage alerts from Telegram or from the command line
 - Free data sources: Yahoo Finance and CoinGecko
 - Single process with a SQLite database, no extra services needed
@@ -21,8 +23,11 @@ A free, self-hosted Telegram bot that notifies you when US stocks, Argentine sto
 | 🇺🇸 US stocks | `AAPL`, `TSLA`, `NVDA` | Yahoo Finance |
 | 🇦🇷 Argentina | `GGAL.BA`, `YPFD.BA`, `PAMP.BA` | Yahoo Finance |
 | 🪙 Crypto | `$BTC`, `$ETH`, `$SOL` | CoinGecko |
+| 💵 Argentine dollar | `USD.MEP`, `USD.CCL`, `USD.BLUE`, `USD.OFICIAL`, `USD.MAYORISTA`, `USD.CRIPTO`, `USD.TARJETA` | [DolarApi](https://dolarapi.com) |
 
 Prefix crypto symbols with `$`. Common coins are recognized by ticker (`$BTC`, `$HBAR`, ...). For any other coin, use its CoinGecko ID, the last part of its CoinGecko URL (for example `$render-token`).
+
+Dollar rates need the `USD.` prefix (`DOLAR.MEP` also works), because names like `CCL` are also US tickers. Alerts on dollar rates use the sell price, in ARS.
 
 ## Quick Start
 
@@ -73,12 +78,13 @@ The database is stored in `./storage`, so alerts survive container restarts and 
 |---------|-------------|---------|
 | `/start` | Welcome message | `/start` |
 | `/help` | Show all commands | `/help` |
-| `/add` | Create an alert or a price range | `/add AAPL above 150` |
+| `/add` | Create one or more alerts | `/add AAPL above 150` |
 | `/list` (`/alerts`) | Show your active alerts | `/list` |
 | `/listgroup` | Show your alerts grouped by asset | `/listgroup` |
 | `/remove` (`/delete`) | Delete an alert by ID | `/remove 5` |
 | `/clear` | Delete all your alerts | `/clear` |
 | `/price` (`/p`) | Check the current price | `/price TSLA` |
+| `/dolar` (`/usd`) | Argentine dollar rates | `/dolar` |
 | `/stats` | Bot statistics | `/stats` |
 
 ### Examples
@@ -90,9 +96,26 @@ The database is stored in `./storage`, so alerts survive container restarts and 
 /add $ETH below 3000                 # Ethereum
 /add AAPL 140 160                    # Range: below 140 and above 160
 /add $BTC above 52000 below 48000    # Range with explicit directions
+/add GGAL below 33.5 30 above 45     # Three alerts: each direction applies to the prices after it
+/add $BTC above 100000 repeat        # Notify every time Bitcoin crosses $100k
+/add USD.MEP above 1600              # Dollar MEP above 1600 ARS
 /price $HBAR                         # Less common crypto
 /price NVDA                          # NVIDIA price
+/price GGAL.BA                       # Price in ARS and its USD value at the MEP rate
 ```
+
+### Repeating alerts and buttons
+
+A normal alert fires once and is then deactivated. Add `repeat` to keep it: after it fires, it waits until the price moves back past the target by `REARM_MARGIN_PERCENT` (1% by default) and then fires again the next time the price crosses. The margin avoids a flood of messages when the price hovers around the target. Use `/remove` to stop a repeating alert.
+
+Every alert message has buttons:
+
+- **🔁 Re-arm**: turn a fired alert back on. Like a repeating alert, it waits for the price to move back first.
+- **📈 New at +5%** / **📉 New at -5%**: create the next alert 5% beyond the target, or beyond the current price if it has gone further.
+- **🗑 Delete**: stop a repeating alert.
+- **💰 Price**: show the current price.
+
+In `/list`, 🔁 marks repeating alerts and "waiting to re-arm" marks alerts that fired and wait for the price to move back.
 
 ## Command Line
 
@@ -103,6 +126,7 @@ Set `TELEGRAM_CHAT_ID` to your Telegram user ID (you can get it from [@userinfob
 ```bash
 python -m bot.cli add AAPL above 180
 python -m bot.cli add '$BTC' 48000 52000    # quote $ symbols in the shell
+python -m bot.cli add GGAL below 33.5 30 above 45 repeat
 python -m bot.cli list
 python -m bot.cli remove 5
 python -m bot.cli --chat-id 123456789 list
@@ -125,6 +149,7 @@ Settings are read from environment variables or from a `.env` file (see [.env.ex
 | `CHECK_INTERVAL_SECONDS` | No | `120` | How often prices are checked, in seconds |
 | `DATABASE_PATH` | No | `alerts.db` | SQLite database path (`/app/storage/alerts.db` in Docker) |
 | `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+| `REARM_MARGIN_PERCENT` | No | `1` | How far (in %) the price must move back past the target before a fired alert can fire again |
 | `COINGECKO_API_KEY` | No | – | CoinGecko API key for higher rate limits |
 | `COINGECKO_API_BASE_URL` | No | – | CoinGecko API URL. Use `https://api.coingecko.com/api/v3` for Demo keys |
 | `COINGECKO_API_KEY_TYPE` | No | `auto` | `demo`, `pro` or `auto` |
@@ -144,11 +169,11 @@ See [DEPLOY_ORACLE.md](DEPLOY_ORACLE.md) for a step-by-step guide.
 │   Telegram   │ ◀────▶ │     Python bot     │ ◀────▶ │     Price APIs      │
 │ (your phone) │        │ - Command handlers │        │ - Yahoo (US, AR)    │
 └──────────────┘        │ - Alert checker    │        │ - CoinGecko (crypto)│
-                        │ - SQLite database  │        └─────────────────────┘
-                        └────────────────────┘
+                        │ - SQLite database  │        │ - DolarApi (dollar) │
+                        └────────────────────┘        └─────────────────────┘
 ```
 
-Every `CHECK_INTERVAL_SECONDS`, the bot fetches the prices of all assets with active alerts. When an alert is triggered, it sends you a Telegram message and marks the alert as done.
+Every `CHECK_INTERVAL_SECONDS`, the bot fetches the prices of all assets with active alerts. When an alert is triggered, it sends you a Telegram message and marks the alert as done, or, for repeating alerts, waits for the price to move back before it can fire again.
 
 ## Data Freshness
 
@@ -157,6 +182,7 @@ Every `CHECK_INTERVAL_SECONDS`, the bot fetches the prices of all assets with ac
 | US stocks | ~15 minutes |
 | Argentina | ~15 minutes |
 | Crypto | ~1–5 minutes |
+| Dollar rates | A few minutes during market hours |
 
 Real-time stock data requires paid subscriptions. For personal price alerts, the free data is usually enough.
 
