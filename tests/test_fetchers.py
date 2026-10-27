@@ -1,6 +1,19 @@
+import time
+
+import pytest
 import requests
 
 from data.fetchers import PriceFetcher
+
+
+@pytest.fixture(autouse=True)
+def just_booted(monkeypatch):
+    """Simulate a machine that started seconds ago, like a fresh CI runner.
+
+    time.monotonic() counts from boot, so a cache keyed on it must not treat
+    "never fetched" as fresh.
+    """
+    monkeypatch.setattr(time, "monotonic", lambda: 5.0)
 
 DOLAR_API_RESPONSE = [
     {"casa": "oficial", "nombre": "Oficial", "compra": 1500, "venta": 1550},

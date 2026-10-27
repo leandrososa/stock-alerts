@@ -32,7 +32,7 @@ class PriceFetcher:
         self._last_crypto_fetch = {}
         self._crypto_cache_duration = 30
         self._dollar_rates: dict[str, float] = {}
-        self._dollar_rates_at = 0.0
+        self._dollar_rates_at: Optional[float] = None  # time.monotonic()
         self._dollar_cache_seconds = 60
 
     def _get_yfinance(self):
@@ -303,7 +303,10 @@ class PriceFetcher:
 
     def fetch_dollar_rates(self) -> dict[str, float]:
         """Sell prices in ARS by dolarapi "casa" (oficial, blue, bolsa...)."""
-        if time.monotonic() - self._dollar_rates_at < self._dollar_cache_seconds:
+        if (
+            self._dollar_rates_at is not None
+            and time.monotonic() - self._dollar_rates_at < self._dollar_cache_seconds
+        ):
             return self._dollar_rates
 
         import requests
