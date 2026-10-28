@@ -1,8 +1,10 @@
 import asyncio
 import logging
+from datetime import datetime, timedelta
 from typing import Optional
 
 from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -29,6 +31,8 @@ engine: Optional[AlertEngine] = None
 bot: Optional[Bot] = None
 
 STEP_PERCENT = 5
+# Notifications sent later than this (after a restart or a failed send) say so.
+LATE_NOTIFICATION = timedelta(minutes=1)
 
 
 def setup_handlers(
@@ -533,31 +537,51 @@ def notification_keyboard(alert: Alert) -> InlineKeyboardMarkup:
 
 
 async def send_alert_notification(alert: Alert, current_price: float):
+    """Send the alert message. Raises on errors worth retrying, like a network
+    failure, so the alert engine keeps the notification pending."""
     symbol_info = SymbolValidator.identify(alert.symbol)
     currency = SymbolValidator.currency(alert.symbol)
 
     arrow = "📈" if alert.alert_type == AlertType.ABOVE else "📉"
+
+    price_line = f"💰 Current: {format_price(current_price, currency)}"
+    if alert.triggered_at:
+        delay = datetime.utcnow() - alert.triggered_at
+        if delay > LATE_NOTIFICATION:
+            price_line = (
+                f"💰 Price: {format_price(current_price, currency)} "
+                f"({format_age(delay)} ago, message delayed)"
+            )
 
     message = (
         "🔔 *Price Alert Triggered!*\n\n"
         f"#{alert.id} • {symbol_info.display_name}\n"
         f"{arrow} Went *{alert.alert_type.value}* "
         f"{format_price(alert.target_price, currency)}\n"
-        f"💰 Current: {format_price(current_price, currency)}"
+        f"{price_line}"
     )
     if alert.repeat:
         message += "\n🔁 Repeating: I'll notify you again the next time it crosses"
 
+    sender = bot or Bot(token=config.TELEGRAM_BOT_TOKEN)
     try:
-        sender = bot or Bot(token=config.TELEGRAM_BOT_TOKEN)
         await sender.send_message(
             chat_id=alert.chat_id,
             text=message,
             parse_mode="Markdown",
             reply_markup=notification_keyboard(alert),
         )
-    except Exception as e:
-        logger.error(f"Failed to send notification: {e}")
+    except (Forbidden, BadRequest) as e:
+        # The user blocked the bot, the chat is gone or Telegram rejected
+        # the message: retrying won't help.
+        logger.error(f"Failed to send notification for alert {alert.id}: {e}")
+
+
+def format_age(delay: timedelta) -> str:
+    minutes = int(delay.total_seconds() // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
 
 
 def format_price(price: float, currency: str = "USD") -> str:

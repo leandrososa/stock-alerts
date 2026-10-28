@@ -36,6 +36,9 @@ class Alert:
     # price moves back past the target, then they can fire again.
     repeat: bool = False
     armed: bool = True
+    # Price at which the alert fired, kept until the Telegram message is sent.
+    # Lets the bot send it after a restart or a failed send.
+    pending_price: Optional[float] = None
 
     def to_dict(self) -> dict:
         return {
@@ -52,6 +55,7 @@ class Alert:
             else None,
             "repeat": self.repeat,
             "armed": self.armed,
+            "pending_price": self.pending_price,
         }
 
 
@@ -81,13 +85,18 @@ class Database:
                 is_active INTEGER DEFAULT 1,
                 triggered_at TEXT,
                 repeat INTEGER DEFAULT 0,
-                armed INTEGER DEFAULT 1
+                armed INTEGER DEFAULT 1,
+                pending_price REAL
             )
         """)
 
-        # Databases created before repeating alerts existed lack these columns.
+        # Databases created by older versions lack these columns.
         columns = {row["name"] for row in cursor.execute("PRAGMA table_info(alerts)")}
-        for column in ("repeat INTEGER DEFAULT 0", "armed INTEGER DEFAULT 1"):
+        for column in (
+            "repeat INTEGER DEFAULT 0",
+            "armed INTEGER DEFAULT 1",
+            "pending_price REAL",
+        ):
             if column.split()[0] not in columns:
                 cursor.execute(f"ALTER TABLE alerts ADD COLUMN {column}")
 
@@ -222,33 +231,40 @@ class Database:
 
         return [self._row_to_alert(row) for row in rows]
 
-    def deactivate_alert(self, alert_id: int) -> bool:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
+    def deactivate_alert(self, alert_id: int, price: Optional[float] = None) -> bool:
+        """Mark an alert as fired. Pass the price to keep its notification
+        pending until clear_pending_notification is called."""
+        affected = self._update(
             """
-            UPDATE alerts 
-            SET is_active = 0, triggered_at = ? 
+            UPDATE alerts
+            SET is_active = 0, triggered_at = ?, pending_price = ?
             WHERE id = ?
         """,
-            (datetime.utcnow().isoformat(), alert_id),
+            (datetime.utcnow().isoformat(), price, alert_id),
         )
-
-        affected = cursor.rowcount
-        conn.commit()
-        conn.close()
-
-        if affected > 0:
+        if affected:
             logger.info(f"Deactivated alert {alert_id}")
+        return affected
 
-        return affected > 0
-
-    def disarm_alert(self, alert_id: int) -> bool:
+    def disarm_alert(self, alert_id: int, price: Optional[float] = None) -> bool:
         """Record that a repeating alert fired and wait for it to re-arm."""
         return self._update(
-            "UPDATE alerts SET armed = 0, triggered_at = ? WHERE id = ?",
-            (datetime.utcnow().isoformat(), alert_id),
+            "UPDATE alerts SET armed = 0, triggered_at = ?, pending_price = ? WHERE id = ?",
+            (datetime.utcnow().isoformat(), price, alert_id),
+        )
+
+    def get_pending_notifications(self) -> list[Alert]:
+        """Fired alerts whose Telegram message has not been sent yet."""
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT * FROM alerts WHERE pending_price IS NOT NULL ORDER BY id"
+        ).fetchall()
+        conn.close()
+        return [self._row_to_alert(row) for row in rows]
+
+    def clear_pending_notification(self, alert_id: int) -> bool:
+        return self._update(
+            "UPDATE alerts SET pending_price = NULL WHERE id = ?", (alert_id,)
         )
 
     def arm_alert(self, alert_id: int) -> bool:
@@ -354,4 +370,5 @@ class Database:
             else None,
             repeat=bool(row["repeat"]),
             armed=bool(row["armed"]),
+            pending_price=row["pending_price"],
         )

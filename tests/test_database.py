@@ -117,4 +117,39 @@ def test_migrates_old_database(tmp_path):
     db = Database(path)
     old = db.get_user_alerts(1)[0]
     assert not old.repeat and old.armed
+    assert old.pending_price is None
     assert db.add_alert(1, 1, "TSLA", AlertType.BELOW, 200.0, repeat=True).repeat
+
+
+def test_pending_notification(db):
+    one_shot = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 150.0)
+    repeating = db.add_alert(1, 1, "TSLA", AlertType.BELOW, 200.0, repeat=True)
+    db.add_alert(1, 1, "NVDA", AlertType.ABOVE, 100.0)
+
+    db.deactivate_alert(one_shot.id, 151.0)
+    db.disarm_alert(repeating.id, 199.0)
+
+    pending = db.get_pending_notifications()
+    assert [(a.id, a.pending_price) for a in pending] == [
+        (one_shot.id, 151.0),
+        (repeating.id, 199.0),
+    ]
+    assert all(a.triggered_at is not None for a in pending)
+
+    assert db.clear_pending_notification(one_shot.id)
+    assert [a.id for a in db.get_pending_notifications()] == [repeating.id]
+
+
+def test_alerts_survive_reopening_the_database(tmp_path):
+    from bot.database import Database
+
+    path = str(tmp_path / "alerts.db")
+    db = Database(path)
+    one_shot = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 150.0)
+    repeating = db.add_alert(1, 1, "TSLA", AlertType.BELOW, 200.0, repeat=True)
+    db.disarm_alert(repeating.id, 199.0)
+
+    reopened = Database(path)  # like a bot restart
+    assert reopened.get_alert(one_shot.id) == db.get_alert(one_shot.id)
+    stored = reopened.get_alert(repeating.id)
+    assert stored.repeat and not stored.armed and stored.pending_price == 199.0

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -12,6 +12,9 @@ from data.symbols import SymbolValidator, SymbolType
 from config import config
 
 logger = logging.getLogger(__name__)
+
+# Stop retrying a notification that could not be sent for this long.
+PENDING_NOTIFICATION_MAX_AGE = timedelta(hours=24)
 
 
 class AlertEngine:
@@ -36,6 +39,8 @@ class AlertEngine:
             IntervalTrigger(seconds=config.CHECK_INTERVAL_SECONDS),
             id="alert_checker",
             replace_existing=True,
+            # Check right away after a restart instead of waiting a full interval
+            next_run_time=datetime.now(),
         )
 
         self.scheduler.start()
@@ -54,34 +59,23 @@ class AlertEngine:
         try:
             symbols = self.db.get_unique_symbols()
 
-            if not symbols:
-                return
+            if symbols:
+                logger.debug(f"Checking alerts for {len(symbols)} symbols")
+                prices = await self._fetch_prices_batch(symbols)
 
-            logger.debug(f"Checking alerts for {len(symbols)} symbols")
+                for alert in self.db.get_all_active_alerts():
+                    result = prices.get(alert.symbol)
+                    if result is None or not result.success:
+                        continue
 
-            prices = await self._fetch_prices_batch(symbols)
+                    if not alert.armed:
+                        if self._should_rearm(alert, result.price):
+                            self.db.arm_alert(alert.id)
+                            logger.info(f"Re-armed alert {alert.id}")
+                    elif self._should_trigger(alert, result.price):
+                        self._trigger_alert(alert, result.price)
 
-            alerts = self.db.get_all_active_alerts()
-
-            triggered = []
-
-            for alert in alerts:
-                if alert.symbol not in prices:
-                    continue
-
-                result = prices[alert.symbol]
-                if not result.success:
-                    continue
-
-                if not alert.armed:
-                    if self._should_rearm(alert, result.price):
-                        self.db.arm_alert(alert.id)
-                        logger.info(f"Re-armed alert {alert.id}")
-                elif self._should_trigger(alert, result.price):
-                    triggered.append((alert, result.price))
-
-            for alert, price in triggered:
-                await self._trigger_alert(alert, price)
+            await self._send_pending_notifications()
 
         except Exception as e:
             logger.error(f"Error checking alerts: {e}", exc_info=True)
@@ -139,16 +133,43 @@ class AlertEngine:
         else:
             return current_price > alert.target_price * (1 + margin)
 
-    async def _trigger_alert(self, alert: Alert, current_price: float):
+    def _trigger_alert(self, alert: Alert, current_price: float):
+        """Mark the alert as fired and queue its notification in the database."""
         logger.info(f"Triggering alert {alert.id}: {alert.symbol} at {current_price}")
 
         if alert.repeat:
-            self.db.disarm_alert(alert.id)
+            self.db.disarm_alert(alert.id, current_price)
         else:
-            self.db.deactivate_alert(alert.id)
+            self.db.deactivate_alert(alert.id, current_price)
 
-        if self.notification_callback:
-            await self.notification_callback(alert, current_price)
+    async def _send_pending_notifications(self):
+        """Send the messages of fired alerts.
+
+        A message stays pending in the database until it is sent, so a restart
+        or a Telegram error doesn't lose it: it is retried on the next check.
+        """
+        if not self.notification_callback:
+            return
+
+        for alert in self.db.get_pending_notifications():
+            if datetime.utcnow() - alert.triggered_at > PENDING_NOTIFICATION_MAX_AGE:
+                logger.warning(
+                    f"Giving up on the notification for alert {alert.id}: "
+                    f"not sent since {alert.triggered_at:%Y-%m-%d %H:%M} UTC"
+                )
+                self.db.clear_pending_notification(alert.id)
+                continue
+
+            try:
+                await self.notification_callback(alert, alert.pending_price)
+            except Exception as e:
+                logger.warning(
+                    f"Could not send the notification for alert {alert.id}, "
+                    f"will retry: {e}"
+                )
+                continue
+
+            self.db.clear_pending_notification(alert.id)
 
     def check_price_now(self, symbol: str) -> PriceResult:
         return self.fetcher.fetch_price(symbol)

@@ -175,6 +175,8 @@ See [DEPLOY_ORACLE.md](DEPLOY_ORACLE.md) for a step-by-step guide.
 
 Every `CHECK_INTERVAL_SECONDS`, the bot fetches the prices of all assets with active alerts. When an alert is triggered, it sends you a Telegram message and marks the alert as done, or, for repeating alerts, waits for the price to move back before it can fire again.
 
+Alerts and their state (fired, waiting to re-arm, message not sent yet) are stored in the SQLite database, so nothing is lost when the bot restarts. If a message can't be sent, for example because the bot was stopped or Telegram was unreachable at that moment, it is sent on a later check, marked as delayed, for up to 24 hours. After a restart the bot checks prices right away. The startup log shows the database path and how many active alerts it loaded.
+
 ## Data Freshness
 
 | Market | Typical delay |
