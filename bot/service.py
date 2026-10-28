@@ -16,6 +16,25 @@ REPEAT_WORDS = {"repeat", "always"}
 MAX_ALERTS_PER_COMMAND = 20
 
 
+class AlertLimitError(Exception):
+    """The user would go over the number of active alerts allowed."""
+
+
+def check_alert_limit(db: Database, user_id: int, new_alerts: int, limit: int) -> None:
+    """Raise AlertLimitError if `new_alerts` more would exceed `limit`.
+
+    A limit of 0 or less means no limit.
+    """
+    if limit <= 0:
+        return
+    active = len(db.get_user_alerts(user_id, active_only=True))
+    if active + new_alerts > limit:
+        raise AlertLimitError(
+            f"You can have at most {limit} active alerts and you have {active}. "
+            "Remove some with /remove or /clear first."
+        )
+
+
 @dataclass
 class AlertSpec:
     targets: list[tuple[AlertType, float]]
@@ -118,8 +137,14 @@ def create_alerts(
     spec: AlertSpec,
     user_id: int,
     chat_id: int,
+    max_active: int = 0,
 ) -> CreatedAlerts:
-    """Validate the symbol against a live price and store the alerts."""
+    """Validate the symbol against a live price and store the alerts.
+
+    Raises AlertLimitError, before fetching any price, if the new alerts
+    would give the user more than `max_active` active alerts.
+    """
+    check_alert_limit(db, user_id, len(spec.targets), max_active)
     symbol_info = SymbolValidator.identify(symbol)
     stored_symbol = storage_symbol(symbol_info)
 

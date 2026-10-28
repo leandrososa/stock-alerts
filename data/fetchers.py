@@ -6,6 +6,7 @@ import time
 
 from .symbols import SymbolValidator, SymbolType, DOLLAR_RATES, DOLLAR_PREFIX
 from config import config
+from redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ class PriceFetcher:
             )
         except Exception as e:
             logger.error(f"Error fetching crypto price for {symbol}: {e}")
-            return PriceResult(symbol=symbol, price=None, currency="USD", error=str(e))
+            return PriceResult(symbol=symbol, price=None, currency="USD", error=redact(str(e)))
 
     def _fetch_multiple_prices_demo(self, crypto_symbols: list[tuple[str, str]]) -> dict[str, PriceResult]:
         results = {}
@@ -207,7 +208,7 @@ class PriceFetcher:
             logger.error(f"Error batch fetching crypto prices: {e}")
             for original_symbol, _ in crypto_symbols:
                 results[original_symbol] = PriceResult(
-                    symbol=original_symbol, price=None, currency="USD", error=str(e)
+                    symbol=original_symbol, price=None, currency="USD", error=redact(str(e))
                 )
         return results
 
@@ -253,7 +254,7 @@ class PriceFetcher:
 
         except Exception as e:
             logger.error(f"Error fetching stock price for {symbol}: {e}")
-            return PriceResult(symbol=symbol, price=None, currency="USD", error=str(e))
+            return PriceResult(symbol=symbol, price=None, currency="USD", error=redact(str(e)))
 
     def fetch_crypto_price(self, symbol: str) -> PriceResult:
         try:
@@ -299,7 +300,7 @@ class PriceFetcher:
 
         except Exception as e:
             logger.error(f"Error fetching crypto price for {symbol}: {e}")
-            return PriceResult(symbol=symbol, price=None, currency="USD", error=str(e))
+            return PriceResult(symbol=symbol, price=None, currency="USD", error=redact(str(e)))
 
     def fetch_dollar_rates(self) -> dict[str, float]:
         """Sell prices in ARS by dolarapi "casa" (oficial, blue, bolsa...)."""
@@ -329,7 +330,7 @@ class PriceFetcher:
             price = self.fetch_dollar_rates().get(casa)
         except Exception as e:
             logger.error(f"Error fetching dollar rates: {e}")
-            return PriceResult(symbol=symbol, price=None, currency="ARS", error=str(e))
+            return PriceResult(symbol=symbol, price=None, currency="ARS", error=redact(str(e)))
 
         if price is None:
             return PriceResult(
@@ -412,7 +413,7 @@ class PriceFetcher:
                 logger.error(f"Error batch fetching crypto prices: {e}")
                 for original_symbol, _ in crypto_symbols:
                     results[original_symbol] = PriceResult(
-                        symbol=original_symbol, price=None, currency="USD", error=str(e)
+                        symbol=original_symbol, price=None, currency="USD", error=redact(str(e))
                     )
 
         for symbol in stock_symbols:

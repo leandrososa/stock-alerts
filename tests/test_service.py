@@ -2,7 +2,9 @@ import pytest
 
 from bot.database import AlertType
 from bot.service import (
+    AlertLimitError,
     AlertSpec,
+    check_alert_limit,
     create_alerts,
     next_step_target,
     parse_alert_spec,
@@ -158,3 +160,25 @@ def test_create_dollar_alert_stores_normalized_symbol(db, fake_fetcher):
 
     assert created.display_symbol == "Dólar MEP"
     assert db.get_user_alerts(1)[0].symbol == "USD.MEP"
+
+
+def test_create_respects_active_alert_limit(db, fake_fetcher):
+    fetcher = fake_fetcher({"AAPL": 170.0})
+    db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 180.0)
+
+    with pytest.raises(AlertLimitError, match="at most 2 active alerts and you have 1"):
+        create_alerts(
+            db, fetcher, "AAPL", parse_alert_spec(["150", "200"]), 1, 1, max_active=2
+        )
+    assert len(db.get_user_alerts(1)) == 1
+
+    # Another user's alerts don't count, and 0 means no limit
+    create_alerts(db, fetcher, "AAPL", parse_alert_spec(["150", "200"]), 2, 2, max_active=2)
+    create_alerts(db, fetcher, "AAPL", parse_alert_spec(["150", "200"]), 1, 1, max_active=0)
+    assert len(db.get_user_alerts(1)) == 3
+
+
+def test_inactive_alerts_do_not_count_toward_limit(db):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 180.0)
+    db.deactivate_alert(alert.id)
+    check_alert_limit(db, 1, 1, limit=1)

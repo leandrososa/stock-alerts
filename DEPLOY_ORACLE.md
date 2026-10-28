@@ -209,15 +209,28 @@ cd stock-alerts
 nano .env
 ```
 
-Paste the following (replace with your bot token):
+Paste the following (replace with your bot token and your Telegram user ID):
 ```
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrsTUVwxyz
+ALLOWED_USER_IDS=123456789
 CHECK_INTERVAL_SECONDS=120
 DATABASE_PATH=/app/storage/alerts.db
 LOG_LEVEL=INFO
+# Optional:
+# COINGECKO_API_KEY=YOUR_COINGECKO_API_KEY
+# COINGECKO_API_BASE_URL=https://api.coingecko.com/api/v3
+# COINGECKO_API_KEY_TYPE=demo
 ```
 
-Press `Ctrl+O` to save, `Ctrl+X` to exit.
+Press `Ctrl+O` to save, `Ctrl+X` to exit. Then make the file readable only by you:
+
+```bash
+chmod 600 .env
+```
+
+Docker reads the secrets from this file. Don't pass them with `-e` on the command line: other users on the machine can see command-line arguments in `ps`.
+
+If you don't know your Telegram user ID, set `ALLOWED_USER_IDS=0` for now, start the bot and send it `/start`: it answers with your ID. Put it in `.env` and restart the bot.
 
 ### Step 6.2: Build Docker Image
 
@@ -231,10 +244,7 @@ docker build -t price-alert-bot .
 docker run -d \
   --name alert-bot \
   --restart unless-stopped \
-  -e TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN" \
-  -e COINGECKO_API_KEY="YOUR_COINGECKO_API_KEY" \
-  -e COINGECKO_API_BASE_URL="https://api.coingecko.com/api/v3" \
-  -e COINGECKO_API_KEY_TYPE="demo" \
+  --env-file /home/ubuntu/stock-alerts/.env \
   -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ```
@@ -272,10 +282,7 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/stock-alerts
 ExecStart=/usr/bin/docker run --rm --name alert-bot \
-  -e TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN_HERE \
-  -e COINGECKO_API_KEY=YOUR_COINGECKO_API_KEY \
-  -e COINGECKO_API_BASE_URL=https://api.coingecko.com/api/v3 \
-  -e COINGECKO_API_KEY_TYPE=demo \
+  --env-file /home/ubuntu/stock-alerts/.env \
   -v /home/ubuntu/bot-data:/app/storage \
   price-alert-bot
 ExecStop=/usr/bin/docker stop alert-bot
@@ -332,6 +339,8 @@ git pull  # or re-upload files
 docker build -t price-alert-bot .
 sudo systemctl restart alert-bot
 ```
+
+If your systemd service still passes the secrets with `-e`, switch it to `--env-file` as shown in Step 7.1, then run `sudo systemctl daemon-reload` before the restart.
 
 ### Check Disk Usage
 ```bash

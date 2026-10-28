@@ -10,6 +10,7 @@ from .database import Database, Alert, AlertType
 from data.fetchers import PriceFetcher, PriceResult
 from data.symbols import SymbolValidator, SymbolType
 from config import config
+from redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class AlertEngine:
                 except Exception as e:
                     logger.error(f"Error fetching {symbol}: {e}")
                     results[symbol] = PriceResult(
-                        symbol=symbol, price=None, currency="USD", error=str(e)
+                        symbol=symbol, price=None, currency="USD", error=redact(str(e))
                     )
 
         if crypto_symbols:
@@ -118,7 +119,7 @@ class AlertEngine:
                 logger.error(f"Error batch fetching crypto: {e}")
                 for symbol in crypto_symbols:
                     results[symbol] = PriceResult(
-                        symbol=symbol, price=None, currency="USD", error=str(e)
+                        symbol=symbol, price=None, currency="USD", error=redact(str(e))
                     )
 
         return results

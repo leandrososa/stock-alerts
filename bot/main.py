@@ -10,11 +10,15 @@ from bot.database import Database
 from bot.alerts import AlertEngine
 from bot.handlers import setup_handlers, send_alert_notification
 from data.fetchers import PriceFetcher
+from redaction import RedactingFormatter
 
+_log_handler = logging.StreamHandler(sys.stdout)
+_log_handler.setFormatter(
+    RedactingFormatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+)
 logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
-    handlers=[logging.StreamHandler(sys.stdout)],
+    handlers=[_log_handler],
 )
 # httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -31,6 +35,10 @@ def main():
 
     logger.info("Starting Price Alert Bot...")
     logger.info(f"Check interval: {config.CHECK_INTERVAL_SECONDS}s")
+    if config.ALLOWED_USER_IDS:
+        logger.info(f"Access limited to {len(config.ALLOWED_USER_IDS)} Telegram user(s)")
+    else:
+        logger.warning("ALLOWED_USER_IDS is not set: anyone who finds the bot can use it")
 
     database = Database(config.DATABASE_PATH)
     stats = database.get_stats()
