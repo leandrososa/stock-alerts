@@ -7,15 +7,19 @@ from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CommandHandler,
     CallbackQueryHandler,
     ContextTypes,
+    TypeHandler,
 )
 
 from .database import Database, Alert, AlertType
 from .alerts import AlertEngine
 from .service import (
     ADD_USAGE,
+    AlertLimitError,
+    check_alert_limit,
     parse_alert_spec,
     create_alerts,
     next_step_target,
@@ -34,35 +38,9 @@ STEP_PERCENT = 5
 # Notifications sent later than this (after a restart or a failed send) say so.
 LATE_NOTIFICATION = timedelta(minutes=1)
 
-
-def setup_handlers(
-    application: Application, database: Database, alert_engine: AlertEngine
-):
-    global db, engine, bot
-    db = database
-    engine = alert_engine
-    bot = application.bot
-
-    application.add_handler(CommandHandler("start", cmd_start))
-    application.add_handler(CommandHandler("help", cmd_help))
-    application.add_handler(CommandHandler("add", cmd_add))
-    application.add_handler(CommandHandler("list", cmd_list))
-    application.add_handler(CommandHandler("alerts", cmd_list))
-    application.add_handler(CommandHandler("listgroup", cmd_listgroup))
-    application.add_handler(CommandHandler("remove", cmd_remove))
-    application.add_handler(CommandHandler("delete", cmd_remove))
-    application.add_handler(CommandHandler("price", cmd_price))
-    application.add_handler(CommandHandler("p", cmd_price))
-    application.add_handler(CommandHandler("dolar", cmd_dolar))
-    application.add_handler(CommandHandler("usd", cmd_dolar))
-    application.add_handler(CommandHandler("clear", cmd_clear))
-    application.add_handler(CommandHandler("stats", cmd_stats))
-
-    application.add_handler(CallbackQueryHandler(on_button))
-
-
-async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    welcome = r"""
+# MarkdownV2: every reserved character outside *bold* needs a backslash.
+# tests/test_handlers.py checks both texts.
+WELCOME_TEXT = r"""
 🚀 *Welcome to Price Alert Bot\!*
 
 Track prices for:
@@ -79,11 +57,8 @@ Track prices for:
 
 Type /help for all commands\.
 """
-    await update.message.reply_text(welcome, parse_mode="MarkdownV2")
 
-
-async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    help_text = r"""
+HELP_TEXT = r"""
 📚 *Available Commands:*
 
 *Alerts:*
@@ -129,7 +104,69 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 • Crypto: $BTC, $ETH, $SOL\.\.\.
 • Dollar: USD\.MEP, USD\.CCL, USD\.BLUE, USD\.OFICIAL\.\.\.
 """
-    await update.message.reply_text(help_text, parse_mode="MarkdownV2")
+
+
+def setup_handlers(
+    application: Application, database: Database, alert_engine: AlertEngine
+):
+    global db, engine, bot
+    db = database
+    engine = alert_engine
+    bot = application.bot
+
+    # Group -1 runs before every other handler and can stop the update.
+    application.add_handler(TypeHandler(Update, guard_access), group=-1)
+
+    application.add_handler(CommandHandler("start", cmd_start))
+    application.add_handler(CommandHandler("help", cmd_help))
+    application.add_handler(CommandHandler("add", cmd_add))
+    application.add_handler(CommandHandler("list", cmd_list))
+    application.add_handler(CommandHandler("alerts", cmd_list))
+    application.add_handler(CommandHandler("listgroup", cmd_listgroup))
+    application.add_handler(CommandHandler("remove", cmd_remove))
+    application.add_handler(CommandHandler("delete", cmd_remove))
+    application.add_handler(CommandHandler("price", cmd_price))
+    application.add_handler(CommandHandler("p", cmd_price))
+    application.add_handler(CommandHandler("dolar", cmd_dolar))
+    application.add_handler(CommandHandler("usd", cmd_dolar))
+    application.add_handler(CommandHandler("clear", cmd_clear))
+    application.add_handler(CommandHandler("stats", cmd_stats))
+
+    application.add_handler(CallbackQueryHandler(on_button))
+    application.add_error_handler(on_error)
+
+
+async def guard_access(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stop updates from users outside ALLOWED_USER_IDS, when it is set."""
+    allowed = config.ALLOWED_USER_IDS
+    if not allowed:
+        return
+    user = update.effective_user
+    if user is not None and user.id in allowed:
+        return
+
+    user_id = user.id if user is not None else None
+    logger.warning("Ignored an update from user %s, who is not allowed", user_id)
+    text = "🔒 This bot is private."
+    if user_id is not None:
+        text += f" Your Telegram user ID is {user_id}."
+    if update.callback_query is not None:
+        await update.callback_query.answer(text)
+    elif update.effective_message is not None:
+        await update.effective_message.reply_text(text)
+    raise ApplicationHandlerStop
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.error("Error while handling an update", exc_info=context.error)
+
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(WELCOME_TEXT, parse_mode="MarkdownV2")
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(HELP_TEXT, parse_mode="MarkdownV2")
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -160,8 +197,12 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 spec,
                 user_id=update.effective_user.id,
                 chat_id=update.effective_chat.id,
+                max_active=config.MAX_ALERTS_PER_USER,
             ),
         )
+    except AlertLimitError as e:
+        await update.message.reply_text(f"❌ {e}")
+        return
     except LookupError as e:
         await update.message.reply_text(
             f"❌ {e}\n\nPlease check the symbol and try again."
@@ -465,6 +506,12 @@ async def _button_rearm(query, alert: Alert):
     if alert.is_active:
         await query.answer("This alert is already active.")
         return
+    try:
+        check_alert_limit(db, alert.user_id, 1, config.MAX_ALERTS_PER_USER)
+    except AlertLimitError as e:
+        await query.answer()
+        await query.message.reply_text(f"❌ {e}")
+        return
     await query.answer()
     db.rearm_alert(alert.id)
     currency = SymbolValidator.currency(alert.symbol)
@@ -479,6 +526,11 @@ async def _button_rearm(query, alert: Alert):
 
 async def _button_step(query, alert: Alert):
     await query.answer()
+    try:
+        check_alert_limit(db, alert.user_id, 1, config.MAX_ALERTS_PER_USER)
+    except AlertLimitError as e:
+        await query.message.reply_text(f"❌ {e}")
+        return
     result = await engine.fetcher.fetch_price_async(alert.symbol)
     if not result.success:
         await query.message.reply_text(

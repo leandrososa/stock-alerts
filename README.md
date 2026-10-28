@@ -146,6 +146,8 @@ Settings are read from environment variables or from a `.env` file (see [.env.ex
 |----------|----------|---------|-------------|
 | `TELEGRAM_BOT_TOKEN` | Yes | – | Bot token from BotFather |
 | `TELEGRAM_CHAT_ID` | No | – | Default chat ID for the CLI |
+| `ALLOWED_USER_IDS` | No | – | Telegram user IDs allowed to use the bot, separated by commas. Unset: anyone who finds the bot can use it. Anyone else gets a message with their own user ID |
+| `MAX_ALERTS_PER_USER` | No | `100` | Most active alerts one user can have. `0` for no limit |
 | `CHECK_INTERVAL_SECONDS` | No | `120` | How often prices are checked, in seconds |
 | `DATABASE_PATH` | No | `alerts.db` | SQLite database path (`/app/storage/alerts.db` in Docker) |
 | `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |

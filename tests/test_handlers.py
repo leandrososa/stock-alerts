@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from telegram.error import Forbidden, NetworkError
+from telegram.ext import ApplicationHandlerStop
 
 from bot import handlers
 from bot.alerts import AlertEngine
@@ -232,3 +233,80 @@ def test_notification_errors(db, monkeypatch):
     monkeypatch.setattr(handlers, "bot", FakeBot(NetworkError("timed out")))
     with pytest.raises(NetworkError):
         asyncio.run(handlers.send_alert_notification(alert, 101.0))
+
+
+MARKDOWN_V2_RESERVED = set("_*[]()~`>#+-=|{}.!")
+
+
+def unescaped_markdown_v2(text: str) -> list[str]:
+    """Reserved characters Telegram would reject, other than *bold* markers."""
+    problems = []
+    escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in MARKDOWN_V2_RESERVED and char != "*":
+            problems.append(char)
+    return problems
+
+
+@pytest.mark.parametrize("text", [handlers.WELCOME_TEXT, handlers.HELP_TEXT])
+def test_markdown_v2_texts_are_escaped(text):
+    # An unescaped '+' in /help made Telegram reject it (issue #1)
+    assert unescaped_markdown_v2(text) == []
+    assert text.replace("\\*", "").count("*") % 2 == 0
+
+
+def guarded(user_id, *, query=None):
+    message = None if query else FakeMessage()
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=user_id),
+        effective_message=message,
+        callback_query=query,
+    )
+    asyncio.run(handlers.guard_access(update, None))
+    return message
+
+
+def test_guard_lets_everyone_in_without_allowlist(monkeypatch):
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset())
+    assert guarded(99).replies == []
+
+
+def test_guard_stops_users_outside_allowlist(monkeypatch):
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1}))
+    assert guarded(1).replies == []
+
+    message = FakeMessage()
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=99), effective_message=message, callback_query=None
+    )
+    with pytest.raises(ApplicationHandlerStop):
+        asyncio.run(handlers.guard_access(update, None))
+    assert message.replies == ["🔒 This bot is private. Your Telegram user ID is 99."]
+
+    query = FakeQuery("delete_1")
+    with pytest.raises(ApplicationHandlerStop):
+        guarded(99, query=query)
+    assert query.answers == ["🔒 This bot is private. Your Telegram user ID is 99."]
+
+
+def test_add_reports_alert_limit(setup, db, monkeypatch):
+    monkeypatch.setattr(handlers.config, "MAX_ALERTS_PER_USER", 2)
+    replies = run_command(handlers.cmd_add, "AAPL", "above", "120", "130", "140")
+    assert "at most 2 active alerts" in replies[-1]
+    assert db.get_user_alerts(1) == []
+
+
+def test_step_and_rearm_buttons_respect_alert_limit(setup, db, monkeypatch):
+    monkeypatch.setattr(handlers.config, "MAX_ALERTS_PER_USER", 1)
+    db.add_alert(1, 1, "AAPL", AlertType.BELOW, 90.0)
+    fired = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.deactivate_alert(fired.id)
+
+    assert "at most 1 active alerts" in press(f"step_{fired.id}").message.replies[-1]
+    assert "at most 1 active alerts" in press(f"rearm_{fired.id}").message.replies[-1]
+    assert len(db.get_user_alerts(1)) == 1
+    assert not db.get_alert(fired.id).is_active
