@@ -1,9 +1,11 @@
 import asyncio
+import sqlite3
+from datetime import datetime, timedelta
 
 import pytest
 
 from bot.alerts import AlertEngine
-from bot.database import AlertType
+from bot.database import AlertType, Database
 
 
 @pytest.mark.parametrize(
@@ -120,3 +122,77 @@ def test_dollar_alerts_use_fetch_price(db, fake_fetcher):
     engine.set_notification_callback(notify)
     run_check(engine)
     assert notified == [(alert.id, 1563.9)]
+
+
+def test_failed_notification_is_retried_without_firing_again(db, fake_fetcher):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    engine = AlertEngine(db, fake_fetcher({"AAPL": 101.0}))
+    sent = []
+    telegram_up = False
+
+    async def notify(alert, price):
+        if not telegram_up:
+            raise ConnectionError("Telegram is down")
+        sent.append((alert.id, price))
+
+    engine.set_notification_callback(notify)
+    run_check(engine)  # fires, but the message can't be sent
+    assert sent == []
+    assert not db.get_alert(alert.id).is_active
+    assert db.get_alert(alert.id).pending_price == 101.0
+
+    telegram_up = True
+    engine.fetcher.prices["AAPL"] = 90.0  # price moved on; the message keeps the fired price
+    run_check(engine)
+    assert sent == [(alert.id, 101.0)]
+    assert db.get_pending_notifications() == []
+
+    run_check(engine)  # sent once only
+    assert sent == [(alert.id, 101.0)]
+
+
+def test_notification_survives_restart(tmp_path, fake_fetcher):
+    path = str(tmp_path / "alerts.db")
+    db = Database(path)
+    alert = db.add_alert(1, 1, "$BTC", AlertType.BELOW, 90000.0)
+
+    async def crash(alert, price):
+        raise ConnectionError("bot stopped before sending")
+
+    engine = AlertEngine(db, fake_fetcher({"$BTC": 89000.0}))
+    engine.set_notification_callback(crash)
+    run_check(engine)
+
+    # Restart: new database and engine on the same file, price back above target
+    sent = []
+
+    async def notify(alert, price):
+        sent.append((alert.id, price))
+
+    engine = AlertEngine(Database(path), fake_fetcher({"$BTC": 95000.0}))
+    engine.set_notification_callback(notify)
+    run_check(engine)
+    assert sent == [(alert.id, 89000.0)]
+
+
+def test_old_pending_notifications_are_dropped(db, fake_fetcher):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.deactivate_alert(alert.id, 101.0)
+    conn = sqlite3.connect(db.db_path)
+    conn.execute(
+        "UPDATE alerts SET triggered_at = ? WHERE id = ?",
+        ((datetime.utcnow() - timedelta(hours=25)).isoformat(), alert.id),
+    )
+    conn.commit()
+    conn.close()
+
+    sent = []
+
+    async def notify(alert, price):
+        sent.append(alert.id)
+
+    engine = AlertEngine(db, fake_fetcher())
+    engine.set_notification_callback(notify)
+    run_check(engine)
+    assert sent == []
+    assert db.get_pending_notifications() == []

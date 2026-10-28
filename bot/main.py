@@ -1,4 +1,5 @@
 import logging
+import os
 import sys
 
 from telegram import BotCommand
@@ -29,10 +30,15 @@ def main():
         sys.exit(1)
 
     logger.info("Starting Price Alert Bot...")
-    logger.info(f"Database: {config.DATABASE_PATH}")
     logger.info(f"Check interval: {config.CHECK_INTERVAL_SECONDS}s")
 
     database = Database(config.DATABASE_PATH)
+    stats = database.get_stats()
+    logger.info(
+        f"Database: {os.path.abspath(database.db_path)} "
+        f"({stats['active_alerts']} active alerts, "
+        f"{len(database.get_pending_notifications())} notifications to send)"
+    )
     price_fetcher = PriceFetcher()
     alert_engine = AlertEngine(database, price_fetcher)
 

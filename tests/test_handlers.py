@@ -1,9 +1,12 @@
 """Telegram handlers, driven with minimal stand-ins for the Telegram objects."""
 
 import asyncio
+import sqlite3
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from telegram.error import Forbidden, NetworkError
 
 from bot import handlers
 from bot.alerts import AlertEngine
@@ -179,3 +182,53 @@ def test_dolar_command(db, fake_fetcher, monkeypatch):
     assert "Dólar MEP: $1,563.90 ARS" in reply
     assert "Dólar Blue" in reply
     assert "CCL" not in reply
+
+
+class FakeBot:
+    def __init__(self, error=None):
+        self.error = error
+        self.sent: list[dict] = []
+
+    async def send_message(self, **kwargs):
+        if self.error:
+            raise self.error
+        self.sent.append(kwargs)
+
+
+def fired_alert(db, minutes_ago):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.deactivate_alert(alert.id, 101.0)
+    conn = sqlite3.connect(db.db_path)
+    conn.execute(
+        "UPDATE alerts SET triggered_at = ? WHERE id = ?",
+        ((datetime.utcnow() - timedelta(minutes=minutes_ago)).isoformat(), alert.id),
+    )
+    conn.commit()
+    conn.close()
+    return db.get_alert(alert.id)
+
+
+def test_notification_text(db, monkeypatch):
+    fake_bot = FakeBot()
+    monkeypatch.setattr(handlers, "bot", fake_bot)
+
+    asyncio.run(handlers.send_alert_notification(fired_alert(db, 0), 101.0))
+    asyncio.run(handlers.send_alert_notification(fired_alert(db, 75), 101.0))
+
+    on_time, late = (message["text"] for message in fake_bot.sent)
+    assert "Current: $101.00" in on_time
+    assert "delayed" not in on_time
+    assert "Price: $101.00 (1 h 15 min ago, message delayed)" in late
+
+
+def test_notification_errors(db, monkeypatch):
+    alert = fired_alert(db, 0)
+
+    # Blocked by the user: logged, not retried
+    monkeypatch.setattr(handlers, "bot", FakeBot(Forbidden("bot was blocked")))
+    asyncio.run(handlers.send_alert_notification(alert, 101.0))
+
+    # Network error: raised so the alert engine retries
+    monkeypatch.setattr(handlers, "bot", FakeBot(NetworkError("timed out")))
+    with pytest.raises(NetworkError):
+        asyncio.run(handlers.send_alert_notification(alert, 101.0))
