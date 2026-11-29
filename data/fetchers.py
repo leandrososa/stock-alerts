@@ -3,6 +3,7 @@ from typing import Optional
 import logging
 import asyncio
 import math
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -58,8 +59,8 @@ class PriceFetcher:
     def __init__(self):
         self._yfinance = None
         self._coingecko = None
-        self._last_crypto_fetch = {}
-        self._crypto_cache_duration = 30
+        # Prices are fetched from several executor threads at once.
+        self._lock = threading.Lock()
         self._dollar_rates: dict[str, float] = {}
         self._dollar_rates_at: Optional[float] = None  # time.monotonic()
         self._dollar_cache_seconds = 60
@@ -72,6 +73,10 @@ class PriceFetcher:
         return self._yfinance
 
     def _get_coingecko(self):
+        with self._lock:
+            return self._get_coingecko_locked()
+
+    def _get_coingecko_locked(self):
         if self._coingecko is None:
             from pycoingecko import CoinGeckoAPI
 
@@ -177,7 +182,7 @@ class PriceFetcher:
                 symbol=symbol.upper(),
                 price=round(price, 8),
                 currency="USD",
-                change_24h=round(change, 2) if change else None,
+                change_24h=round(change, 2) if change is not None else None,
             )
         except Exception as e:
             logger.error(f"Error fetching crypto price for {symbol}: {e}")
@@ -213,10 +218,10 @@ class PriceFetcher:
                     change = coin_data.get("usd_24h_change")
                     results[original_symbol] = PriceResult(
                         symbol=original_symbol.upper(),
-                        price=round(price, 8) if price else None,
+                        price=round(price, 8) if price is not None else None,
                         currency="USD",
-                        change_24h=round(change, 2) if change else None,
-                        error=None if price else "No price data",
+                        change_24h=round(change, 2) if change is not None else None,
+                        error=None if price is not None else "No price data",
                     )
                 else:
                     results[original_symbol] = PriceResult(
@@ -280,7 +285,7 @@ class PriceFetcher:
             symbol=symbol,
             price=round(price, 4),
             currency=currency,
-            change_24h=round(change, 2) if change else None,
+            change_24h=round(change, 2) if change is not None else None,
         )
 
     def fetch_crypto_price(self, symbol: str) -> PriceResult:
@@ -322,7 +327,7 @@ class PriceFetcher:
                 symbol=symbol.upper(),
                 price=round(price, 8),
                 currency="USD",
-                change_24h=round(change, 2) if change else None,
+                change_24h=round(change, 2) if change is not None else None,
             )
 
         except Exception as e:
@@ -331,23 +336,27 @@ class PriceFetcher:
 
     def fetch_dollar_rates(self) -> dict[str, float]:
         """Sell prices in ARS by dolarapi "casa" (oficial, blue, bolsa...)."""
-        if (
-            self._dollar_rates_at is not None
-            and time.monotonic() - self._dollar_rates_at < self._dollar_cache_seconds
-        ):
+        with self._lock:
+            if (
+                self._dollar_rates_at is not None
+                and time.monotonic() - self._dollar_rates_at < self._dollar_cache_seconds
+            ):
+                return self._dollar_rates
+
+            import requests
+
+            response = requests.get(DOLAR_API_URL, timeout=15)
+            response.raise_for_status()
+            rates = {}
+            for item in response.json():
+                # A 0 or missing rate would trigger "below" alerts and break
+                # the US$ conversion of Argentine stocks.
+                price = _positive(item.get("venta"))
+                if price is not None:
+                    rates[item["casa"]] = price
+            self._dollar_rates = rates
+            self._dollar_rates_at = time.monotonic()
             return self._dollar_rates
-
-        import requests
-
-        response = requests.get(DOLAR_API_URL, timeout=15)
-        response.raise_for_status()
-        self._dollar_rates = {
-            item["casa"]: float(item["venta"])
-            for item in response.json()
-            if item.get("venta") is not None
-        }
-        self._dollar_rates_at = time.monotonic()
-        return self._dollar_rates
 
     def fetch_dollar_price(self, symbol: str) -> PriceResult:
         """Price of an Argentine dollar rate such as USD.MEP, in ARS."""
@@ -374,7 +383,9 @@ class PriceFetcher:
         if info.symbol_type == SymbolType.DOLLAR:
             return self.fetch_dollar_price(info.normalized_symbol)
         if info.symbol_type == SymbolType.CRYPTO:
-            return self.fetch_crypto_price(info.coingecko_id or symbol)
+            # The symbol, not the CoinGecko ID, so results and errors say $TON
+            # rather than THE-OPEN-NETWORK. fetch_crypto_price looks up the ID.
+            return self.fetch_crypto_price(symbol)
         elif info.symbol_type in (SymbolType.US_STOCK, SymbolType.ARGENTINA_STOCK):
             return self.fetch_stock_price(info.normalized_symbol)
         else:
@@ -384,7 +395,7 @@ class PriceFetcher:
             return self.fetch_crypto_price(symbol)
 
     async def fetch_price_async(self, symbol: str) -> PriceResult:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.fetch_price, symbol)
 
     def fetch_multiple_prices(self, symbols: list[str]) -> dict[str, PriceResult]:
@@ -399,7 +410,7 @@ class PriceFetcher:
             elif info.symbol_type == SymbolType.DOLLAR:
                 results[symbol] = self.fetch_dollar_price(info.normalized_symbol)
             else:
-                stock_symbols.append(info.normalized_symbol)
+                stock_symbols.append((symbol, info.normalized_symbol))
 
         if crypto_symbols:
             try:
@@ -424,10 +435,10 @@ class PriceFetcher:
 
                             results[original_symbol] = PriceResult(
                                 symbol=original_symbol.upper(),
-                                price=round(price, 8) if price else None,
+                                price=round(price, 8) if price is not None else None,
                                 currency="USD",
-                                change_24h=round(change, 2) if change else None,
-                                error=None if price else "No price data",
+                                change_24h=round(change, 2) if change is not None else None,
+                                error=None if price is not None else "No price data",
                             )
                         else:
                             results[original_symbol] = PriceResult(
@@ -443,7 +454,8 @@ class PriceFetcher:
                         symbol=original_symbol, price=None, currency="USD", error=redact(str(e))
                     )
 
-        for symbol in stock_symbols:
-            results[symbol] = self.fetch_stock_price(symbol)
+        # Keyed by the caller's symbol, like crypto and dollar results.
+        for symbol, normalized in stock_symbols:
+            results[symbol] = self.fetch_stock_price(normalized)
 
         return results

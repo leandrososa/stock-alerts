@@ -73,7 +73,11 @@ def main():
         logger.info("Bot initialized successfully")
         await alert_engine.start()
 
+    async def on_shutdown(app):
+        await alert_engine.stop()
+
     application.post_init = on_init
+    application.post_shutdown = on_shutdown
 
     logger.info("Starting polling...")
     application.run_polling()

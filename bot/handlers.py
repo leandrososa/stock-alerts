@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from html import escape
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -16,7 +16,7 @@ from telegram.ext import (
     filters,
 )
 
-from .database import Database, Alert, AlertType
+from .database import Database, Alert, AlertType, utcnow
 from .alerts import AlertEngine
 from .service import (
     ADD_USAGE,
@@ -161,9 +161,16 @@ async def guard_access(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Stop the update even when the reply fails: an exception other than
     # ApplicationHandlerStop would let it through to the command handlers.
     try:
+        chat = update.effective_chat
         if update.callback_query is not None:
             await update.callback_query.answer(text)
-        elif update.effective_message is not None:
+        elif (
+            update.effective_message is not None
+            and chat is not None
+            and chat.type == "private"
+        ):
+            # Only in private chats: in a group the bot would answer every
+            # message from every member who isn't allowed.
             await update.effective_message.reply_text(text)
     except Exception:
         logger.warning("Could not tell user %s the bot is private", user_id, exc_info=True)
@@ -386,7 +393,7 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "✅ Yes, delete all", callback_data=f"clear_confirm_{user_id}"
             )
         ],
-        [InlineKeyboardButton("❌ Cancel", callback_data="clear_cancel")],
+        [InlineKeyboardButton("❌ Cancel", callback_data=f"clear_cancel_{user_id}")],
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
 
@@ -423,7 +430,7 @@ async def price_message(symbol: str) -> str:
 
     if symbol_info.symbol_type == SymbolType.ARGENTINA_STOCK:
         mep = await engine.fetcher.fetch_price_async("USD.MEP")
-        if mep.success:
+        if mep.success and mep.price > 0:
             response += (
                 f"\n💵 ≈ US$ {result.price / mep.price:,.2f} "
                 f"(MEP {format_price(mep.price, 'ARS')})"
@@ -471,22 +478,28 @@ async def cmd_dolar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    stats = db.get_stats()
+    # Bot-wide numbers only when ALLOWED_USER_IDS limits who can ask: a public
+    # bot shouldn't tell anyone how many people use it.
+    bot_wide = bool(config.ALLOWED_USER_IDS)
+    stats = db.get_stats(None if bot_wide else update.effective_user.id)
     engine_status = engine.get_status()
 
     status_emoji = "🟢" if engine_status["engine_running"] else "🔴"
 
-    response = (
-        f"📊 <b>Bot Statistics</b>\n\n"
-        f"🔔 Total Alerts: {stats['total_alerts']}\n"
-        f"✅ Active Alerts: {stats['active_alerts']}\n"
-        f"👥 Users: {stats['unique_users']}\n"
-        f"📈 Symbols Tracked: {stats['unique_symbols']}\n"
-        f"⏱ Check Interval: {engine_status['check_interval']}s\n"
-        f"{status_emoji} Engine: {'Running' if engine_status['engine_running'] else 'Stopped'}"
-    )
+    lines = [
+        f"📊 <b>{'Bot' if bot_wide else 'Your'} Statistics</b>\n",
+        f"🔔 Total Alerts: {stats['total_alerts']}",
+        f"✅ Active Alerts: {stats['active_alerts']}",
+    ]
+    if bot_wide:
+        lines.append(f"👥 Users: {stats['unique_users']}")
+    lines += [
+        f"📈 Symbols Tracked: {stats['unique_symbols']}",
+        f"⏱ Check Interval: {engine_status['check_interval']}s",
+        f"{status_emoji} Engine: {'Running' if engine_status['engine_running'] else 'Stopped'}",
+    ]
 
-    await update.message.reply_text(response, parse_mode="HTML")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -494,18 +507,18 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data or ""
     user_id = update.effective_user.id
 
-    if data == "clear_cancel":
-        await query.answer()
-        await query.edit_message_text("❌ Cancelled.")
-        return
-
-    if data.startswith("clear_confirm_"):
-        if int(data.split("_")[-1]) != user_id:
+    if data.startswith(("clear_confirm_", "clear_cancel")):
+        # clear_cancel without a user ID comes from buttons sent before it had one.
+        owner = data.rpartition("_")[2]
+        if owner.lstrip("-").isdigit() and int(owner) != user_id:
             await query.answer("These are not your alerts.", show_alert=True)
             return
         await query.answer()
-        count = db.delete_all_user_alerts(user_id)
-        await query.edit_message_text(f"✅ Deleted {count} alerts.")
+        if data.startswith("clear_cancel"):
+            await query.edit_message_text("❌ Cancelled.")
+        elif owner.lstrip("-").isdigit():
+            count = db.delete_all_user_alerts(user_id)
+            await query.edit_message_text(f"✅ Deleted {count} alerts.")
         return
 
     action, _, raw_id = data.partition("_")
@@ -533,10 +546,19 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await handler(query, alert)
 
 
+async def _remove_buttons(query):
+    """Take the buttons off the message. Fails for old messages, among others;
+    the action already happened, so the user still gets its confirmation."""
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except BadRequest as e:
+        logger.info(f"Could not remove the buttons: {e}")
+
+
 async def _button_delete(query, alert: Alert):
     await query.answer()
     if db.delete_alert(alert.id, alert.user_id):
-        await query.edit_message_reply_markup(reply_markup=None)
+        await _remove_buttons(query)
         await query.message.reply_text(f"🗑 Alert #{alert.id} deleted.")
     else:
         await query.message.reply_text(f"❌ Failed to delete alert #{alert.id}.")
@@ -556,7 +578,7 @@ async def _button_rearm(query, alert: Alert):
     db.rearm_alert(alert.id)
     currency = SymbolValidator.currency(alert.symbol)
     back = "below" if alert.alert_type == AlertType.ABOVE else "above"
-    await query.edit_message_reply_markup(reply_markup=None)
+    await _remove_buttons(query)
     await query.message.reply_text(
         f"🔁 Alert #{alert.id} re-armed. Once the price moves back {back} "
         f"{format_price(alert.target_price, currency)}, I'll notify you the "
@@ -564,7 +586,23 @@ async def _button_rearm(query, alert: Alert):
     )
 
 
+# Alerts whose "New at ±5%" press is being handled: a double tap, while the
+# price is fetched, would create the follow-up alert twice.
+_steps_in_flight: set[int] = set()
+
+
 async def _button_step(query, alert: Alert):
+    if alert.id in _steps_in_flight:
+        await query.answer("Already creating it...")
+        return
+    _steps_in_flight.add(alert.id)
+    try:
+        await _create_step_alert(query, alert)
+    finally:
+        _steps_in_flight.discard(alert.id)
+
+
+async def _create_step_alert(query, alert: Alert):
     await query.answer()
     try:
         check_alert_limit(db, alert.user_id, 1, config.MAX_ALERTS_PER_USER)
@@ -594,7 +632,7 @@ async def _button_step(query, alert: Alert):
         await query.message.reply_text(f"❌ {e}")
         return
     display_name = SymbolValidator.identify(alert.symbol).display_name
-    await query.edit_message_reply_markup(reply_markup=None)
+    await _remove_buttons(query)
     await query.message.reply_text(
         f"✅ #{new_alert.id} • {escape(display_name)} "
         f"{describe_target(new_alert, result.currency)}\n"
@@ -642,7 +680,7 @@ async def send_alert_notification(alert: Alert, current_price: float):
 
     price_line = f"💰 Current: {format_price(current_price, currency)}"
     if alert.triggered_at:
-        delay = datetime.utcnow() - alert.triggered_at
+        delay = utcnow() - alert.triggered_at
         if delay > LATE_NOTIFICATION:
             price_line = (
                 f"💰 Price: {format_price(current_price, currency)} "
@@ -667,9 +705,16 @@ async def send_alert_notification(alert: Alert, current_price: float):
             parse_mode="HTML",
             reply_markup=notification_keyboard(alert),
         )
-    except (Forbidden, BadRequest) as e:
-        # The user blocked the bot, the chat is gone or Telegram rejected
-        # the message: retrying won't help.
+    except Forbidden as e:
+        # The user blocked the bot or removed it from the group. Retrying
+        # won't help, and its other alerts would keep failing the same way.
+        logger.warning(
+            f"Can't message chat {alert.chat_id} ({e}); stopping its alerts"
+        )
+        if db is not None:
+            db.deactivate_chat_alerts(alert.chat_id)
+    except BadRequest as e:
+        # The chat is gone or Telegram rejected the message: retrying won't help.
         logger.error(f"Failed to send notification for alert {alert.id}: {e}")
 
 

@@ -6,7 +6,7 @@ A free, self-hosted Telegram bot that notifies you when US stocks, Argentine sto
 
 ## Features
 
-- Unlimited alerts on any number of assets
+- Up to 100 active alerts per user by default (`MAX_ALERTS_PER_USER`), on any number of assets
 - Four markets: US stocks, Argentina (BYMA), crypto and Argentine dollar rates (MEP, CCL, blue...)
 - "Above" and "below" alerts, several at once in a single command
 - Repeating alerts that notify you every time the price crosses the target
@@ -70,7 +70,9 @@ docker run -d \
   price-alert-bot
 ```
 
-The database is stored in `./storage`, so alerts survive container restarts and rebuilds.
+The database is stored in `./storage`, so alerts survive container restarts and rebuilds. To back it up, stop the bot first and copy every `alerts.db*` file: SQLite keeps recent changes in `alerts.db-wal` until it folds them into `alerts.db`.
+
+The bot runs as an unprivileged user (UID 10001). On startup the container gives it `/app/storage`, including files that older root-run images left there, so on the host `./storage` ends up owned by UID 10001.
 
 ## Bot Commands
 

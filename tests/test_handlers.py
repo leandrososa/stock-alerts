@@ -11,7 +11,7 @@ from telegram.ext import ApplicationHandlerStop
 
 from bot import handlers
 from bot.alerts import AlertEngine
-from bot.database import AlertType
+from bot.database import AlertType, utcnow
 
 
 class FakeMessage:
@@ -202,7 +202,7 @@ def fired_alert(db, minutes_ago):
     conn = sqlite3.connect(db.db_path)
     conn.execute(
         "UPDATE alerts SET triggered_at = ? WHERE id = ?",
-        ((datetime.utcnow() - timedelta(minutes=minutes_ago)).isoformat(), alert.id),
+        ((utcnow() - timedelta(minutes=minutes_ago)).isoformat(), alert.id),
     )
     conn.commit()
     conn.close()
@@ -259,10 +259,14 @@ def test_markdown_v2_texts_are_escaped(text):
     assert text.replace("\\*", "").count("*") % 2 == 0
 
 
+PRIVATE_CHAT = SimpleNamespace(id=99, type="private")
+
+
 def guarded(user_id, *, query=None):
     message = None if query else FakeMessage()
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=user_id),
+        effective_chat=PRIVATE_CHAT,
         effective_message=message,
         callback_query=query,
     )
@@ -281,7 +285,10 @@ def test_guard_stops_users_outside_allowlist(monkeypatch):
 
     message = FakeMessage()
     update = SimpleNamespace(
-        effective_user=SimpleNamespace(id=99), effective_message=message, callback_query=None
+        effective_user=SimpleNamespace(id=99),
+        effective_chat=PRIVATE_CHAT,
+        effective_message=message,
+        callback_query=None,
     )
     with pytest.raises(ApplicationHandlerStop):
         asyncio.run(handlers.guard_access(update, None))
@@ -326,6 +333,7 @@ def test_guard_stops_users_even_when_the_reply_fails(monkeypatch):
     monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1}))
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=99),
+        effective_chat=PRIVATE_CHAT,
         effective_message=FailingMessage(),
         callback_query=None,
     )
@@ -355,6 +363,7 @@ def test_guard_blocks_later_handler_groups_when_the_reply_fails(monkeypatch):
 
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=99),
+        effective_chat=PRIVATE_CHAT,
         effective_message=FailingMessage(),
         callback_query=None,
     )
@@ -483,3 +492,115 @@ def test_commands_ignore_edited_messages(db, fake_fetcher):
     for handler in commands:
         assert handler.filters.check_update(new)
         assert not handler.filters.check_update(edited)
+
+
+def test_clear_keeps_fired_alerts_and_checks_cancel_owner(setup, db):
+    active = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    fired = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 50.0)
+    db.deactivate_alert(fired.id, 51.0)
+
+    replies = run_command(handlers.cmd_clear)
+    assert replies == ["⚠️ Delete all 1 alerts?"]
+
+    assert press("clear_cancel_1", user_id=2).answers == ["These are not your alerts."]
+    assert press("clear_cancel_1").message.replies == ["❌ Cancelled."]
+    assert press("clear_cancel").message.replies == ["❌ Cancelled."]  # older buttons
+    assert press("clear_confirm_oops").message.replies == []  # no crash
+
+    assert press("clear_confirm_1").message.replies == ["✅ Deleted 1 alerts."]
+    assert db.get_alert(active.id) is None
+    assert db.get_alert(fired.id) is not None
+
+
+class OldMessageQuery(FakeQuery):
+    async def edit_message_reply_markup(self, reply_markup=None):
+        from telegram.error import BadRequest
+
+        raise BadRequest("Message can't be edited")
+
+
+def test_buttons_confirm_even_when_the_markup_cant_be_removed(setup, db):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.deactivate_alert(alert.id, 101.0)
+
+    for data in (f"step_{alert.id}", f"rearm_{alert.id}", f"delete_{alert.id}"):
+        query = OldMessageQuery(data)
+        asyncio.run(handlers.on_button(make_update(1, query=query), None))
+        assert len(query.message.replies) == 1, data
+        assert not query.message.replies[0].startswith("❌")
+
+
+def test_step_button_ignores_a_double_tap(setup, db):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.deactivate_alert(alert.id, 101.0)
+    fetcher = setup
+    original = fetcher.fetch_price_async
+
+    async def slow_price(symbol):
+        await asyncio.sleep(0.05)
+        return await original(symbol)
+
+    fetcher.fetch_price_async = slow_price
+
+    async def double_tap():
+        first, second = FakeQuery(f"step_{alert.id}"), FakeQuery(f"step_{alert.id}")
+        await asyncio.gather(
+            handlers.on_button(make_update(1, query=first), None),
+            handlers.on_button(make_update(1, query=second), None),
+        )
+        return first, second
+
+    first, second = asyncio.run(double_tap())
+    assert second.answers == ["Already creating it..."]
+    assert len(db.get_user_alerts(1)) == 1  # one new alert, not two
+
+
+def test_stats_are_per_user_on_a_public_bot(setup, db, monkeypatch):
+    db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    db.add_alert(2, 2, "TSLA", AlertType.ABOVE, 100.0)
+
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset())
+    public = run_command(handlers.cmd_stats)[-1]
+    assert "Your Statistics" in public
+    assert "Active Alerts: 1" in public
+    assert "Users" not in public
+
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1, 2}))
+    private = run_command(handlers.cmd_stats)[-1]
+    assert "Bot Statistics" in private
+    assert "Active Alerts: 2" in private
+    assert "Users: 2" in private
+
+
+def test_blocked_chat_stops_its_alerts(db, monkeypatch):
+    monkeypatch.setattr(handlers, "db", db)
+    alert = fired_alert(db, 0)
+    repeating = db.add_alert(1, 1, "TSLA", AlertType.ABOVE, 1.0, repeat=True)
+    other_chat = db.add_alert(2, 2, "TSLA", AlertType.ABOVE, 1.0)
+
+    monkeypatch.setattr(handlers, "bot", FakeBot(Forbidden("bot was blocked by the user")))
+    asyncio.run(handlers.send_alert_notification(alert, 101.0))
+    assert not db.get_alert(repeating.id).is_active
+    assert db.get_alert(other_chat.id).is_active
+
+
+def test_guard_stays_quiet_in_groups(monkeypatch):
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1}))
+    message = FakeMessage()
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=99),
+        effective_chat=SimpleNamespace(id=-100, type="supergroup"),
+        effective_message=message,
+        callback_query=None,
+    )
+    with pytest.raises(ApplicationHandlerStop):
+        asyncio.run(handlers.guard_access(update, None))
+    assert message.replies == []
+
+
+def test_price_without_a_usable_mep_rate(db, fake_fetcher, monkeypatch):
+    fetcher = fake_fetcher({"GGAL.BA": 6250.0, "USD.MEP": 0.0}, currency="ARS")
+    monkeypatch.setattr(handlers, "engine", AlertEngine(db, fetcher))
+    reply = run_command(handlers.cmd_price, "GGAL.BA")[-1]
+    assert "6,250.00" in reply
+    assert "US$" not in reply

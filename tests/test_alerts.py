@@ -1,11 +1,11 @@
 import asyncio
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
 from bot.alerts import AlertEngine
-from bot.database import AlertType, Database
+from bot.database import AlertType, Database, utcnow
 
 
 @pytest.mark.parametrize(
@@ -181,7 +181,7 @@ def test_old_pending_notifications_are_dropped(db, fake_fetcher):
     conn = sqlite3.connect(db.db_path)
     conn.execute(
         "UPDATE alerts SET triggered_at = ? WHERE id = ?",
-        ((datetime.utcnow() - timedelta(hours=25)).isoformat(), alert.id),
+        ((utcnow() - timedelta(hours=25)).isoformat(), alert.id),
     )
     conn.commit()
     conn.close()
@@ -304,3 +304,17 @@ def test_stock_prices_are_fetched_concurrently_with_a_timeout(db, fake_fetcher, 
     assert all(results[s].price == 10.0 for s in ("AAPL", "MSFT", "NVDA", "AMZN"))
     assert results["HANG"].price is None
     assert "No answer in 0.3s" in results["HANG"].error
+
+
+def test_scheduler_runs_late_checks_instead_of_dropping_them(db, fake_fetcher):
+    engine = AlertEngine(db, fake_fetcher())
+
+    async def start_and_stop():
+        await engine.start()
+        job = engine.scheduler.get_job("alert_checker")
+        await engine.stop()
+        return job
+
+    job = asyncio.run(start_and_stop())
+    assert job.misfire_grace_time is None
+    assert job.coalesce is True

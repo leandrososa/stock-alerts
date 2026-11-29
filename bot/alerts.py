@@ -7,7 +7,7 @@ from typing import Callable, Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from .database import Database, Alert, AlertType
+from .database import Database, Alert, AlertType, utcnow
 from data.fetchers import PriceFetcher, PriceResult
 from data.symbols import SymbolValidator, SymbolType
 from config import config
@@ -50,6 +50,11 @@ class AlertEngine:
             replace_existing=True,
             # Check right away after a restart instead of waiting a full interval
             next_run_time=datetime.now(),
+            # APScheduler drops a run that starts over 1 s late by default,
+            # which a busy event loop or a slow check easily causes. Run it
+            # late instead, once even if several runs were missed.
+            misfire_grace_time=None,
+            coalesce=True,
         )
 
         self.scheduler.start()
@@ -179,7 +184,7 @@ class AlertEngine:
 
         last_sent: dict[int, float] = {}
         for alert in self.db.get_pending_notifications():
-            if datetime.utcnow() - alert.triggered_at > PENDING_NOTIFICATION_MAX_AGE:
+            if utcnow() - alert.triggered_at > PENDING_NOTIFICATION_MAX_AGE:
                 logger.warning(
                     f"Giving up on the notification for alert {alert.id}: "
                     f"not sent since {alert.triggered_at:%Y-%m-%d %H:%M} UTC"
@@ -212,12 +217,6 @@ class AlertEngine:
                 last_sent[alert.chat_id] = time.monotonic()
 
             self.db.clear_pending_notification(alert.id)
-
-    def check_price_now(self, symbol: str) -> PriceResult:
-        return self.fetcher.fetch_price(symbol)
-
-    async def check_price_now_async(self, symbol: str) -> PriceResult:
-        return await self.fetcher.fetch_price_async(symbol)
 
     def get_status(self) -> dict:
         stats = self.db.get_stats()
