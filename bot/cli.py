@@ -19,6 +19,7 @@ from bot.database import Database
 from bot.handlers import format_price
 from bot.service import ADD_USAGE, parse_alert_spec, create_alerts
 from data.fetchers import PriceFetcher
+from redaction import redacting_handler
 
 
 def cmd_add(db: Database, chat_id: int, args: argparse.Namespace):
@@ -96,7 +97,8 @@ def main(argv: list[str] | None = None) -> int:
             "(your Telegram user ID, e.g. from @userinfobot)"
         )
 
-    logging.basicConfig(level=logging.WARNING)
+    # Fetcher errors include request URLs, which can carry the CoinGecko key.
+    logging.basicConfig(level=logging.WARNING, handlers=[redacting_handler(sys.stderr)])
     try:
         args.func(Database(config.DATABASE_PATH), args.chat_id, args)
     except (ValueError, LookupError) as e:

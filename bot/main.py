@@ -10,11 +10,10 @@ from bot.database import Database
 from bot.alerts import AlertEngine
 from bot.handlers import setup_handlers, send_alert_notification
 from data.fetchers import PriceFetcher
-from redaction import RedactingFormatter
+from redaction import redacting_handler
 
-_log_handler = logging.StreamHandler(sys.stdout)
-_log_handler.setFormatter(
-    RedactingFormatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+_log_handler = redacting_handler(
+    sys.stdout, "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),

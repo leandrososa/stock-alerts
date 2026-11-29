@@ -3,6 +3,7 @@ import time
 import pytest
 import requests
 
+from config import config
 from data.fetchers import PriceFetcher
 
 
@@ -65,3 +66,47 @@ def test_dollar_api_down(monkeypatch):
     result = PriceFetcher().fetch_price("USD.MEP")
     assert not result.success
     assert "offline" in result.error
+
+
+@pytest.mark.parametrize(
+    "base_url, key_type, demo",
+    [
+        ("", "auto", False),
+        ("https://api.coingecko.com/api/v3", "auto", True),
+        # "api.coingecko.com" is a substring of the Pro host
+        ("https://pro-api.coingecko.com/api/v3", "auto", False),
+        ("https://PRO-API.coingecko.com/api/v3/", "auto", False),
+        ("https://api.coingecko.com.example.net/api/v3", "auto", False),
+        ("https://pro-api.coingecko.com/api/v3", "demo", True),
+        ("https://api.coingecko.com/api/v3", "pro", False),
+    ],
+)
+def test_demo_mode_from_base_url(monkeypatch, base_url, key_type, demo):
+    monkeypatch.setattr(config, "COINGECKO_API_BASE_URL", base_url)
+    monkeypatch.setattr(config, "COINGECKO_API_KEY_TYPE", key_type)
+    assert PriceFetcher()._is_demo_mode() is demo
+
+
+@pytest.mark.parametrize(
+    "base_url, expected_kwarg",
+    [
+        ("https://api.coingecko.com/api/v3", "demo_api_key"),
+        ("https://pro-api.coingecko.com/api/v3", "api_key"),
+    ],
+)
+def test_coingecko_client_gets_the_right_key_kind(monkeypatch, base_url, expected_kwarg):
+    import pycoingecko
+
+    seen = []
+
+    class FakeCoinGeckoAPI:
+        def __init__(self, **kwargs):
+            seen.append(kwargs)
+
+    monkeypatch.setattr(pycoingecko, "CoinGeckoAPI", FakeCoinGeckoAPI)
+    monkeypatch.setattr(config, "COINGECKO_API_KEY", "secret-key")
+    monkeypatch.setattr(config, "COINGECKO_API_BASE_URL", base_url)
+    monkeypatch.setattr(config, "COINGECKO_API_KEY_TYPE", "auto")
+
+    PriceFetcher()._get_coingecko()
+    assert seen == [{expected_kwarg: "secret-key", "api_base_url": base_url}]

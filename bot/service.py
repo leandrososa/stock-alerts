@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 
 from .database import Database, Alert, AlertType
@@ -56,7 +57,7 @@ def _parse_price(value: str) -> float:
             f"Expected 'above', 'below' or a price, got '{value}'. "
             "Example: above 150.50"
         )
-    if target <= 0:
+    if not math.isfinite(target) or target <= 0:
         raise ValueError(f"Invalid price '{value}'. Example: 150.50")
     return target
 

@@ -150,10 +150,15 @@ async def guard_access(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "🔒 This bot is private."
     if user_id is not None:
         text += f" Your Telegram user ID is {user_id}."
-    if update.callback_query is not None:
-        await update.callback_query.answer(text)
-    elif update.effective_message is not None:
-        await update.effective_message.reply_text(text)
+    # Stop the update even when the reply fails: an exception other than
+    # ApplicationHandlerStop would let it through to the command handlers.
+    try:
+        if update.callback_query is not None:
+            await update.callback_query.answer(text)
+        elif update.effective_message is not None:
+            await update.effective_message.reply_text(text)
+    except Exception:
+        logger.warning("Could not tell user %s the bot is private", user_id, exc_info=True)
     raise ApplicationHandlerStop
 
 
