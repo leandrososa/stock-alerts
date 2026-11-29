@@ -1,4 +1,5 @@
 import math
+import re
 from dataclasses import dataclass
 
 from .database import Database, Alert, AlertType, AlertLimitError, limit_message
@@ -43,9 +44,25 @@ class CreatedAlerts:
     alerts: list[Alert]
 
 
+# 1,234 or 12,345,678.90: commas that group thousands.
+_THOUSANDS = re.compile(r"^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$")
+# 33,5 or 0,08: a decimal comma, as written in Argentina.
+_DECIMAL_COMMA = re.compile(r"^\d+,\d+$")
+
+
 def _parse_price(value: str) -> float:
+    number = value.replace("$", "")
+    if "," in number:
+        if _THOUSANDS.match(number):
+            number = number.replace(",", "")
+        elif _DECIMAL_COMMA.match(number):
+            number = number.replace(",", ".")
+        else:
+            raise ValueError(
+                f"Invalid price '{value}'. Use a point for decimals: 33.5 or 1600.50"
+            )
     try:
-        target = float(value.replace(",", "").replace("$", ""))
+        target = float(number)
     except ValueError:
         raise ValueError(
             f"Expected 'above', 'below' or a price, got '{value}'. "
@@ -78,6 +95,11 @@ def parse_alert_spec(args: list[str]) -> AlertSpec:
                 "e.g. below 120 110 above 150"
             )
         low, high = sorted(prices)
+        if low == high:
+            raise ValueError(
+                "A range needs two different prices, e.g. 120 150. "
+                "For a single alert use 'above' or 'below'"
+            )
         return AlertSpec([(AlertType.BELOW, low), (AlertType.ABOVE, high)], repeat)
 
     targets: list[tuple[AlertType, float]] = []

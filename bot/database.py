@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 from contextlib import contextmanager
@@ -13,6 +13,11 @@ logger = logging.getLogger(__name__)
 # How long a connection waits for another one (the bot or bot.cli) to finish
 # writing before it fails with "database is locked".
 BUSY_TIMEOUT_SECONDS = 10
+
+
+def utcnow() -> datetime:
+    """Current UTC time without tzinfo, the format stored in the database."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class AlertLimitError(Exception):
@@ -161,7 +166,7 @@ class Database:
         and the inserts share the transaction, so a concurrent /add can't
         slip past the limit.
         """
-        now = datetime.utcnow()
+        now = utcnow()
         symbol = symbol.upper()
         with self._connect() as conn:
             # Take the write lock before counting.
@@ -257,7 +262,7 @@ class Database:
             SET is_active = 0, triggered_at = ?, pending_price = ?
             WHERE id = ?
         """,
-            (datetime.utcnow().isoformat(), price, alert_id),
+            (utcnow().isoformat(), price, alert_id),
         )
         if affected:
             logger.info(f"Deactivated alert {alert_id}")
@@ -267,7 +272,7 @@ class Database:
         """Record that a repeating alert fired and wait for it to re-arm."""
         return self._update(
             "UPDATE alerts SET armed = 0, triggered_at = ?, pending_price = ? WHERE id = ?",
-            (datetime.utcnow().isoformat(), price, alert_id),
+            (utcnow().isoformat(), price, alert_id),
         )
 
     def get_pending_notifications(self) -> list[Alert]:
@@ -307,8 +312,25 @@ class Database:
         return deleted
 
     def delete_all_user_alerts(self, user_id: int) -> int:
-        affected = self._execute("DELETE FROM alerts WHERE user_id = ?", (user_id,))
+        """Delete the user's active alerts, the ones /clear lists and counts.
+
+        Fired alerts stay, so their notifications can still be sent and the
+        Re-arm button on them keeps working.
+        """
+        affected = self._execute(
+            "DELETE FROM alerts WHERE user_id = ? AND is_active = 1", (user_id,)
+        )
         logger.info(f"Deleted {affected} alerts for user {user_id}")
+        return affected
+
+    def deactivate_chat_alerts(self, chat_id: int) -> int:
+        """Stop every active alert that notifies this chat."""
+        affected = self._execute(
+            "UPDATE alerts SET is_active = 0 WHERE chat_id = ? AND is_active = 1",
+            (chat_id,),
+        )
+        if affected:
+            logger.info(f"Deactivated {affected} alerts for chat {chat_id}")
         return affected
 
     def get_unique_symbols(self) -> list[str]:
@@ -318,16 +340,18 @@ class Database:
             ).fetchall()
         return [row["symbol"] for row in rows]
 
-    def get_stats(self) -> dict:
+    def get_stats(self, user_id: Optional[int] = None) -> dict:
+        """Counts over every alert, or over one user's alerts."""
+        where, params = ("WHERE user_id = ?", (user_id,)) if user_id is not None else ("", ())
         with self._connect() as conn:
-            row = conn.execute("""
+            row = conn.execute(f"""
                 SELECT
                     COUNT(*) AS total,
                     COALESCE(SUM(is_active = 1), 0) AS active,
                     COUNT(DISTINCT user_id) AS users,
                     COUNT(DISTINCT CASE WHEN is_active = 1 THEN symbol END) AS symbols
-                FROM alerts
-            """).fetchone()
+                FROM alerts {where}
+            """, params).fetchone()
 
         return {
             "total_alerts": row["total"],

@@ -95,3 +95,26 @@ def test_cli_logs_are_redacted(monkeypatch):
     assert installed[0].stream is sys.stderr
     for handler in list(root.handlers):
         root.removeHandler(handler)
+
+
+def test_list_keeps_small_prices_and_arm_state(run_cli, capsys, monkeypatch, fake_fetcher):
+    monkeypatch.setattr(cli, "PriceFetcher", lambda: fake_fetcher({"$PEPE": 0.00002}))
+    run_cli("add", "$PEPE", "below", "0.00001234", "repeat")
+    alert_id = int(capsys.readouterr().out.split()[1].lstrip("#"))
+    from bot.database import Database
+
+    Database(config.DATABASE_PATH).disarm_alert(alert_id, 0.00001)
+    run_cli("list")
+    out = capsys.readouterr().out
+    assert "$0.00001234" in out
+    assert "(waiting to re-arm)" in out
+
+
+def test_placeholder_chat_id_only_matters_when_used(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "your-chat-id")
+    monkeypatch.setattr(config, "DATABASE_PATH", str(tmp_path / "alerts.db"))
+
+    assert cli.main(["--chat-id", "42", "list"]) == 0
+    with pytest.raises(SystemExit):
+        cli.main(["list"])
+    assert "TELEGRAM_CHAT_ID must be a number" in capsys.readouterr().err

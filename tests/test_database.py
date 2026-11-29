@@ -47,8 +47,14 @@ def test_delete_all_user_alerts(db):
     db.add_alert(1, 1, "TSLA", AlertType.BELOW, 200.0)
     db.add_alert(2, 2, "NVDA", AlertType.ABOVE, 100.0)
 
+    fired = db.add_alert(1, 1, "MSFT", AlertType.ABOVE, 1.0)
+    db.deactivate_alert(fired.id, 2.0)
+
     assert db.delete_all_user_alerts(1) == 2
     assert len(db.get_all_active_alerts()) == 1
+    # /clear counts and deletes active alerts only; the fired one keeps its
+    # pending notification and its Re-arm button
+    assert db.get_alert(fired.id).pending_price == 2.0
 
 
 def test_symbols_and_stats(db):
@@ -184,3 +190,22 @@ def test_add_alerts_stores_all_or_nothing(db):
     assert db.get_user_alerts(1, active_only=False) == []
     # The failed transaction left no lock behind
     db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 1.0)
+
+
+def test_stats_for_one_user(db):
+    db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 150.0)
+    db.add_alert(2, 2, "$BTC", AlertType.ABOVE, 1.0)
+    assert db.get_stats(user_id=1) == {
+        "total_alerts": 1,
+        "active_alerts": 1,
+        "unique_users": 1,
+        "unique_symbols": 1,
+    }
+
+
+def test_deactivate_chat_alerts(db):
+    db.add_alert(1, 10, "AAPL", AlertType.ABOVE, 150.0)
+    db.add_alert(1, 10, "TSLA", AlertType.ABOVE, 150.0, repeat=True)
+    other = db.add_alert(2, 20, "AAPL", AlertType.ABOVE, 150.0)
+    assert db.deactivate_chat_alerts(10) == 2
+    assert [a.id for a in db.get_all_active_alerts()] == [other.id]

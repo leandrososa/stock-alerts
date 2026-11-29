@@ -185,9 +185,11 @@ cd stock-alerts
 If you don't have a GitHub repo, upload files directly:
 
 ```bash
-# On your LOCAL machine, create a tarball
+# On your LOCAL machine, create a tarball. git archive packs only the
+# committed files, so your .env, the database and .git stay out of it.
 cd ~/Repos/stock-alerts
-tar -czvf stock-alerts.tar.gz .
+git archive --format=tar.gz -o ../stock-alerts.tar.gz HEAD
+cd ..
 
 # Upload to the server (run locally)
 scp -i ~/Downloads/ssh-key-2025-02-20.key stock-alerts.tar.gz ubuntu@YOUR_INSTANCE_PUBLIC_IP:/home/ubuntu/
@@ -281,6 +283,8 @@ Requires=docker.service
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/stock-alerts
+# Remove a container left over from Step 6.3 or a crash; the name must be free.
+ExecStartPre=-/usr/bin/docker rm -f alert-bot
 ExecStart=/usr/bin/docker run --rm --name alert-bot \
   --env-file /home/ubuntu/stock-alerts/.env \
   -v /home/ubuntu/bot-data:/app/storage \
@@ -358,10 +362,12 @@ free -h
 
 ### Step 9.1: Set Up Firewall (Optional but Recommended)
 
+Oracle's Ubuntu images already accept SSH from anywhere near the top of the `INPUT` chain, so rules added at the end with `-A` never take effect. Insert them at the top instead. Keep your current SSH session open until you've checked that a new one still connects. Restricting port 22 in the instance's VCN security list does the same job from the Oracle console.
+
 ```bash
 # Only allow SSH from your IP (replace YOUR_IP)
-sudo iptables -A INPUT -p tcp -s YOUR_IP --dport 22 -j ACCEPT
-sudo iptables -A INPUT -p tcp --dport 22 -j DROP
+sudo iptables -I INPUT 1 -p tcp -s YOUR_IP --dport 22 -j ACCEPT
+sudo iptables -I INPUT 2 -p tcp --dport 22 -j DROP
 
 # Save rules
 sudo apt install iptables-persistent

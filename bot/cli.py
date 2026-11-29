@@ -17,6 +17,7 @@ import sys
 from config import config
 from bot.database import Database
 from bot.handlers import format_price
+from data.symbols import SymbolValidator
 from bot.service import ADD_USAGE, parse_alert_spec, create_alerts
 from data.fetchers import PriceFetcher
 from redaction import redacting_handler
@@ -50,9 +51,12 @@ def cmd_list(db: Database, chat_id: int, args: argparse.Namespace):
         return
 
     for alert in alerts:
+        # format_price keeps the digits of prices below $1, like $0.00001234
+        price = format_price(alert.target_price, SymbolValidator.currency(alert.symbol))
         print(
-            f"#{alert.id:<5} {alert.symbol:<10} {alert.alert_type.value:<6} "
-            f"{alert.target_price:,.2f}" + (" (repeat)" if alert.repeat else "")
+            f"#{alert.id:<5} {alert.symbol:<10} {alert.alert_type.value:<6} {price}"
+            + (" (repeat)" if alert.repeat else "")
+            + ("" if alert.armed else " (waiting to re-arm)")
         )
 
 
@@ -69,7 +73,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--chat-id",
         type=int,
-        default=int(config.TELEGRAM_CHAT_ID) if config.TELEGRAM_CHAT_ID else None,
         help="Telegram chat/user ID to notify (default: TELEGRAM_CHAT_ID)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -91,11 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     remove.set_defaults(func=cmd_remove)
 
     args = parser.parse_args(argv)
+    # Read TELEGRAM_CHAT_ID only when it's needed, so a placeholder in .env
+    # doesn't break --help or an explicit --chat-id.
     if args.chat_id is None:
-        parser.error(
-            "chat ID required: pass --chat-id or set TELEGRAM_CHAT_ID "
-            "(your Telegram user ID, e.g. from @userinfobot)"
-        )
+        chat_id = config.TELEGRAM_CHAT_ID.strip()
+        if not chat_id:
+            parser.error(
+                "chat ID required: pass --chat-id or set TELEGRAM_CHAT_ID "
+                "(your Telegram user ID, e.g. from @userinfobot)"
+            )
+        try:
+            args.chat_id = int(chat_id)
+        except ValueError:
+            parser.error(f"TELEGRAM_CHAT_ID must be a number, got {chat_id!r}")
 
     # Fetcher errors include request URLs, which can carry the CoinGecko key.
     logging.basicConfig(level=logging.WARNING, handlers=[redacting_handler(sys.stderr)])

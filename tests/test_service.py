@@ -78,6 +78,9 @@ def test_parse_without_repeat():
         (["above", "-5"], "Invalid price"),
         (["above", "0"], "Invalid price"),
         (["above", "nan"], "Invalid price"),
+        (["150", "150"], "two different prices"),
+        (["above", "1,2,3"], "Use a point for decimals"),
+        (["above", "1,23.4"], "Use a point for decimals"),
         (["below", "inf"], "Invalid price"),
         (["below", "-inf"], "Invalid price"),
         (["above", "1e500"], "Invalid price"),
@@ -186,3 +189,18 @@ def test_inactive_alerts_do_not_count_toward_limit(db):
     alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 180.0)
     db.deactivate_alert(alert.id)
     check_alert_limit(db, 1, 1, limit=1)
+
+
+@pytest.mark.parametrize(
+    "text, price",
+    [
+        ("33,5", 33.5),  # decimal comma, as written in Argentina
+        ("0,08", 0.08),
+        ("1,600", 1600.0),  # thousands
+        ("12,345,678.90", 12345678.9),
+        ("$1,234.5", 1234.5),
+        ("150.50", 150.5),
+    ],
+)
+def test_parse_price_formats(text, price):
+    assert parse_alert_spec(["below", text]).targets == [(AlertType.BELOW, price)]

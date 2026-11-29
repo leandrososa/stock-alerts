@@ -164,3 +164,35 @@ def test_stock_price_unavailable(monkeypatch):
     result = stock_fetcher(monkeypatch, ticker).fetch_stock_price("AAPL")
     assert not result.success
     assert "429" in result.error
+
+
+def test_zero_dollar_rates_are_ignored(monkeypatch):
+    class ZeroMep(FakeResponse):
+        def json(self):
+            return [{"casa": "bolsa", "venta": 0}, {"casa": "blue", "venta": "nan"}]
+
+    monkeypatch.setattr(requests, "get", lambda url, timeout: ZeroMep())
+    assert PriceFetcher().fetch_dollar_rates() == {}
+
+
+def test_zero_change_is_kept(monkeypatch):
+    ticker = FakeTicker(info={"currentPrice": 1.0, "regularMarketChangePercent": 0.0})
+    assert stock_fetcher(monkeypatch, ticker).fetch_stock_price("USDT").change_24h == 0.0
+
+
+def test_crypto_results_keep_the_symbol(monkeypatch):
+    monkeypatch.setattr(config, "COINGECKO_API_KEY", "")
+    fetcher = PriceFetcher()
+
+    class FakeCoinGecko:
+        def get_price(self, ids, **kwargs):
+            return {"the-open-network": {"usd": 5.0, "usd_24h_change": 0.0}}
+
+    monkeypatch.setattr(fetcher, "_get_coingecko", lambda: FakeCoinGecko())
+    result = fetcher.fetch_price("$TON")
+    assert (result.symbol, result.price, result.change_24h) == ("$TON", 5.0, 0.0)
+
+
+def test_multiple_prices_are_keyed_by_the_given_symbol(monkeypatch):
+    fetcher = stock_fetcher(monkeypatch, FakeTicker(info={"currentPrice": 150.0}))
+    assert list(fetcher.fetch_multiple_prices(["aapl"])) == ["aapl"]
