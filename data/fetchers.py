@@ -3,12 +3,30 @@ from typing import Optional
 import logging
 import asyncio
 import time
+from urllib.parse import urlparse
 
 from .symbols import SymbolValidator, SymbolType, DOLLAR_RATES, DOLLAR_PREFIX
 from config import config
 from redaction import redact
 
 logger = logging.getLogger(__name__)
+
+
+def _coingecko_host_kind(base_url: Optional[str]) -> Optional[str]:
+    """Tell a Demo base URL from a Pro one by its exact host.
+
+    A substring test cannot work: "api.coingecko.com" is part of
+    "pro-api.coingecko.com".
+    """
+    if not base_url:
+        return None
+    host = (urlparse(base_url.strip()).hostname or "").lower()
+    if host == "api.coingecko.com":
+        return "demo"
+    if host == "pro-api.coingecko.com":
+        return "pro"
+    return None
+
 
 DOLAR_API_URL = "https://dolarapi.com/v1/dolares"
 
@@ -73,10 +91,8 @@ class PriceFetcher:
                 elif key_type == "pro":
                     order = [{"api_key": config.COINGECKO_API_KEY}]
                 else:
-                    if base_url and "api.coingecko.com" in base_url:
+                    if _coingecko_host_kind(base_url) == "demo":
                         order = [{"demo_api_key": config.COINGECKO_API_KEY}]
-                    elif base_url and "pro-api.coingecko.com" in base_url:
-                        order = [{"api_key": config.COINGECKO_API_KEY}]
                     else:
                         order = [{"api_key": config.COINGECKO_API_KEY}]
 
@@ -98,12 +114,7 @@ class PriceFetcher:
             return True
         if key_type == "pro":
             return False
-        if base_url:
-            if "api.coingecko.com" in base_url:
-                return True
-            if "pro-api.coingecko.com" in base_url:
-                return False
-        return False
+        return _coingecko_host_kind(base_url) == "demo"
 
     def _demo_base_url(self) -> str:
         base_url = config.COINGECKO_API_BASE_URL.strip()

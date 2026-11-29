@@ -76,3 +76,22 @@ def test_add_warns_when_already_met(run_cli, capsys):
     out = capsys.readouterr().out
     assert "below $180.00 (already met)" in out
     assert "below $150.00\n" in out
+
+
+def test_cli_logs_are_redacted(monkeypatch):
+    import logging
+    import sys
+
+    from redaction import RedactingFormatter
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(cli, "Database", lambda path: None)
+    monkeypatch.setattr(cli, "cmd_list", lambda db, chat_id, args: None)
+    cli.main(["--chat-id", "42", "list"])
+
+    installed = [h for h in root.handlers if isinstance(h.formatter, RedactingFormatter)]
+    assert len(installed) == 1
+    assert installed[0].stream is sys.stderr
+    for handler in list(root.handlers):
+        root.removeHandler(handler)

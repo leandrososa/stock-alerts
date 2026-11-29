@@ -310,3 +310,53 @@ def test_step_and_rearm_buttons_respect_alert_limit(setup, db, monkeypatch):
     assert "at most 1 active alerts" in press(f"rearm_{fired.id}").message.replies[-1]
     assert len(db.get_user_alerts(1)) == 1
     assert not db.get_alert(fired.id).is_active
+
+
+class FailingMessage(FakeMessage):
+    async def reply_text(self, text, **kwargs):
+        raise Forbidden("Forbidden: bot was blocked by the user")
+
+
+class FailingQuery(FakeQuery):
+    async def answer(self, text=None, **kwargs):
+        raise NetworkError("Query is too old")
+
+
+def test_guard_stops_users_even_when_the_reply_fails(monkeypatch):
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1}))
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=99),
+        effective_message=FailingMessage(),
+        callback_query=None,
+    )
+    with pytest.raises(ApplicationHandlerStop):
+        asyncio.run(handlers.guard_access(update, None))
+
+    with pytest.raises(ApplicationHandlerStop):
+        guarded(99, query=FailingQuery("delete_1"))
+
+
+def test_guard_blocks_later_handler_groups_when_the_reply_fails(monkeypatch):
+    # Through PTB's real dispatch loop: any exception from group -1 other than
+    # ApplicationHandlerStop goes to the error handler and group 0 still runs.
+    from telegram.ext import Application, TypeHandler
+
+    monkeypatch.setattr(handlers.config, "ALLOWED_USER_IDS", frozenset({1}))
+    reached = []
+
+    async def command(update, context):
+        reached.append(update)
+
+    app = Application.builder().token("123:test").build()
+    app.add_handler(TypeHandler(SimpleNamespace, handlers.guard_access), group=-1)
+    app.add_handler(TypeHandler(SimpleNamespace, command))
+    app.add_error_handler(handlers.on_error)
+    app._initialized = True  # initialize() would call Telegram's getMe
+
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=99),
+        effective_message=FailingMessage(),
+        callback_query=None,
+    )
+    asyncio.run(app.process_update(update))
+    assert reached == []
