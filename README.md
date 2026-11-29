@@ -25,7 +25,7 @@ A free, self-hosted Telegram bot that notifies you when US stocks, Argentine sto
 | 🪙 Crypto | `$BTC`, `$ETH`, `$SOL` | CoinGecko |
 | 💵 Argentine dollar | `USD.MEP`, `USD.CCL`, `USD.BLUE`, `USD.OFICIAL`, `USD.MAYORISTA`, `USD.CRIPTO`, `USD.TARJETA` | [DolarApi](https://dolarapi.com) |
 
-Prefix crypto symbols with `$`. Common coins are recognized by ticker (`$BTC`, `$HBAR`, ...). For any other coin, use its CoinGecko ID, the last part of its CoinGecko URL (for example `$render-token`).
+Prefix crypto symbols with `$`. Without it, a ticker of up to five letters is always a US stock, even when a coin shares it: `LTC` is LTC Properties and `BTC` is the Grayscale Bitcoin Mini Trust ETF. Full coin names such as `BITCOIN` work without the prefix. Common coins are recognized by ticker (`$BTC`, `$HBAR`, ...). For any other coin, use its CoinGecko ID, the last part of its CoinGecko URL (for example `$render-token`).
 
 Dollar rates need the `USD.` prefix (`DOLAR.MEP` also works), because names like `CCL` are also US tickers. Alerts on dollar rates use the sell price, in ARS.
 

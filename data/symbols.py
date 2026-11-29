@@ -34,6 +34,9 @@ DOLLAR_RATES = {
 DOLLAR_PREFIX = "USD."
 
 
+US_TICKER = re.compile(r"^[A-Z]{1,5}$")
+
+
 class SymbolValidator:
     ARGENTINA_SUFFIX = ".BA"
     CRYPTO_PREFIXES = {"$", "¢"}
@@ -105,7 +108,7 @@ class SymbolValidator:
         "hbar": "hedera-hashgraph",
         "hedera": "hedera-hashgraph",
         "kaspa": "kaspa",
-        "fetti": "fetch-ai",
+        "fet": "fetch-ai",
         "ocean": "ocean-protocol",
         "agix": "singularitynet",
         "imx": "immutable-x",
@@ -149,8 +152,13 @@ class SymbolValidator:
                 normalized_symbol=symbol,
             )
 
+        # Without the $ prefix, a ticker of up to 5 letters is a US stock even
+        # if a coin has the same ticker: LTC is LTC Properties and BTC the
+        # Grayscale Bitcoin Mini Trust. Longer coin names (BITCOIN) work bare.
         crypto_check = symbol.lstrip("$¢").lower()
-        if symbol.startswith(("$", "¢")) or crypto_check in cls.COMMON_CRYPTO_IDS:
+        if symbol.startswith(("$", "¢")) or (
+            crypto_check in cls.COMMON_CRYPTO_IDS and not US_TICKER.match(symbol)
+        ):
             coingecko_id = cls.COMMON_CRYPTO_IDS.get(crypto_check, crypto_check)
             return SymbolInfo(
                 symbol=original.lstrip("$¢"),
@@ -160,7 +168,7 @@ class SymbolValidator:
                 coingecko_id=coingecko_id,
             )
 
-        if re.match(r"^[A-Z]{1,5}$", symbol):
+        if US_TICKER.match(symbol):
             return SymbolInfo(
                 symbol=original,
                 display_name=symbol,

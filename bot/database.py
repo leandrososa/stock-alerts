@@ -2,13 +2,28 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Optional
+from contextlib import contextmanager
 import sqlite3
-import json
 import logging
 
 from config import config
 
 logger = logging.getLogger(__name__)
+
+# How long a connection waits for another one (the bot or bot.cli) to finish
+# writing before it fails with "database is locked".
+BUSY_TIMEOUT_SECONDS = 10
+
+
+class AlertLimitError(Exception):
+    """The user would go over the number of active alerts allowed."""
+
+
+def limit_message(limit: int, active: int) -> str:
+    return (
+        f"You can have at most {limit} active alerts and you have {active}. "
+        "Remove some with /remove or /clear first."
+    )
 
 
 class AlertType(Enum):
@@ -64,56 +79,57 @@ class Database:
         self.db_path = db_path or config.DATABASE_PATH
         self._init_db()
 
-    def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+    @contextmanager
+    def _connect(self):
+        """A connection that commits on success, rolls back on error and is
+        always closed."""
+        conn = sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self):
-        conn = self._get_connection()
-        cursor = conn.cursor()
+        with self._connect() as conn:
+            # WAL lets the alert checker read while /add or bot.cli writes.
+            # The mode is stored in the database file, so setting it once
+            # here is enough.
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    alert_type TEXT NOT NULL,
+                    target_price REAL NOT NULL,
+                    created_at TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1,
+                    triggered_at TEXT,
+                    repeat INTEGER DEFAULT 0,
+                    armed INTEGER DEFAULT 1,
+                    pending_price REAL
+                )
+            """)
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS alerts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                chat_id INTEGER NOT NULL,
-                symbol TEXT NOT NULL,
-                alert_type TEXT NOT NULL,
-                target_price REAL NOT NULL,
-                created_at TEXT NOT NULL,
-                is_active INTEGER DEFAULT 1,
-                triggered_at TEXT,
-                repeat INTEGER DEFAULT 0,
-                armed INTEGER DEFAULT 1,
-                pending_price REAL
-            )
-        """)
+            # Databases created by older versions lack these columns.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(alerts)")}
+            for column in (
+                "repeat INTEGER DEFAULT 0",
+                "armed INTEGER DEFAULT 1",
+                "pending_price REAL",
+            ):
+                if column.split()[0] not in columns:
+                    conn.execute(f"ALTER TABLE alerts ADD COLUMN {column}")
 
-        # Databases created by older versions lack these columns.
-        columns = {row["name"] for row in cursor.execute("PRAGMA table_info(alerts)")}
-        for column in (
-            "repeat INTEGER DEFAULT 0",
-            "armed INTEGER DEFAULT 1",
-            "pending_price REAL",
-        ):
-            if column.split()[0] not in columns:
-                cursor.execute(f"ALTER TABLE alerts ADD COLUMN {column}")
-
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_alerts_user_id ON alerts(user_id)
-        """)
-
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_alerts_active ON alerts(is_active)
-        """)
-
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_alerts_symbol ON alerts(symbol)
-        """)
-
-        conn.commit()
-        conn.close()
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_user_id ON alerts(user_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_active ON alerts(is_active)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_symbol ON alerts(symbol)")
         logger.info(f"Database initialized at {self.db_path}")
 
     def add_alert(
@@ -125,111 +141,112 @@ class Database:
         target_price: float,
         repeat: bool = False,
     ) -> Alert:
-        conn = self._get_connection()
-        cursor = conn.cursor()
+        return self.add_alerts(
+            user_id, chat_id, symbol, [(alert_type, target_price)], repeat
+        )[0]
 
+    def add_alerts(
+        self,
+        user_id: int,
+        chat_id: int,
+        symbol: str,
+        targets: list[tuple[AlertType, float]],
+        repeat: bool = False,
+        max_active: int = 0,
+    ) -> list[Alert]:
+        """Store several alerts for one symbol in a single transaction.
+
+        With `max_active` above 0, raises AlertLimitError instead of storing
+        anything if the user would end up with more active alerts. The count
+        and the inserts share the transaction, so a concurrent /add can't
+        slip past the limit.
+        """
         now = datetime.utcnow()
+        symbol = symbol.upper()
+        with self._connect() as conn:
+            # Take the write lock before counting.
+            conn.execute("BEGIN IMMEDIATE")
+            if max_active > 0:
+                active = conn.execute(
+                    "SELECT COUNT(*) FROM alerts WHERE user_id = ? AND is_active = 1",
+                    (user_id,),
+                ).fetchone()[0]
+                if active + len(targets) > max_active:
+                    raise AlertLimitError(limit_message(max_active, active))
 
-        cursor.execute(
-            """
-            INSERT INTO alerts
-                (user_id, chat_id, symbol, alert_type, target_price, created_at, repeat)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-            (
-                user_id,
-                chat_id,
-                symbol.upper(),
-                alert_type.value,
-                target_price,
-                now.isoformat(),
-                int(repeat),
-            ),
-        )
+            alerts = []
+            for alert_type, target_price in targets:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO alerts
+                        (user_id, chat_id, symbol, alert_type, target_price, created_at, repeat)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        user_id,
+                        chat_id,
+                        symbol,
+                        alert_type.value,
+                        target_price,
+                        now.isoformat(),
+                        int(repeat),
+                    ),
+                )
+                alerts.append(
+                    Alert(
+                        id=cursor.lastrowid,
+                        user_id=user_id,
+                        chat_id=chat_id,
+                        symbol=symbol,
+                        alert_type=alert_type,
+                        target_price=target_price,
+                        created_at=now,
+                        repeat=repeat,
+                    )
+                )
 
-        alert_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+        for alert in alerts:
+            logger.info(
+                f"Added alert {alert.id}: {symbol} {alert.alert_type.value} {alert.target_price}"
+            )
+        return alerts
 
-        logger.info(
-            f"Added alert {alert_id}: {symbol} {alert_type.value} {target_price}"
-        )
-
-        return Alert(
-            id=alert_id,
-            user_id=user_id,
-            chat_id=chat_id,
-            symbol=symbol.upper(),
-            alert_type=alert_type,
-            target_price=target_price,
-            created_at=now,
-            repeat=repeat,
-        )
+    def _select(self, sql: str, params: tuple = ()) -> list[Alert]:
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_alert(row) for row in rows]
 
     def get_alert(self, alert_id: int) -> Optional[Alert]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,))
-        row = cursor.fetchone()
-        conn.close()
-
-        return self._row_to_alert(row) if row else None
+        alerts = self._select("SELECT * FROM alerts WHERE id = ?", (alert_id,))
+        return alerts[0] if alerts else None
 
     def get_user_alerts(self, user_id: int, active_only: bool = True) -> list[Alert]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
         if active_only:
-            cursor.execute(
-                """
-                SELECT * FROM alerts 
-                WHERE user_id = ? AND is_active = 1 
-                ORDER BY created_at DESC
-            """,
+            return self._select(
+                "SELECT * FROM alerts WHERE user_id = ? AND is_active = 1 "
+                "ORDER BY created_at DESC, id DESC",
                 (user_id,),
             )
-        else:
-            cursor.execute(
-                """
-                SELECT * FROM alerts 
-                WHERE user_id = ? 
-                ORDER BY created_at DESC
-            """,
-                (user_id,),
-            )
-
-        rows = cursor.fetchall()
-        conn.close()
-
-        return [self._row_to_alert(row) for row in rows]
-
-    def get_all_active_alerts(self) -> list[Alert]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM alerts WHERE is_active = 1")
-        rows = cursor.fetchall()
-        conn.close()
-
-        return [self._row_to_alert(row) for row in rows]
-
-    def get_alerts_by_symbol(self, symbol: str) -> list[Alert]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT * FROM alerts 
-            WHERE symbol = ? AND is_active = 1
-        """,
-            (symbol.upper(),),
+        return self._select(
+            "SELECT * FROM alerts WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+            (user_id,),
         )
 
-        rows = cursor.fetchall()
-        conn.close()
+    def count_active_alerts(self, user_id: int) -> int:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE user_id = ? AND is_active = 1",
+                (user_id,),
+            ).fetchone()[0]
 
-        return [self._row_to_alert(row) for row in rows]
+    def get_all_active_alerts(self) -> list[Alert]:
+        return self._select("SELECT * FROM alerts WHERE is_active = 1")
+
+    def get_alerts_by_symbol(self, symbol: str) -> list[Alert]:
+        return self._select(
+            "SELECT * FROM alerts WHERE symbol = ? AND is_active = 1",
+            (symbol.upper(),),
+        )
 
     def deactivate_alert(self, alert_id: int, price: Optional[float] = None) -> bool:
         """Mark an alert as fired. Pass the price to keep its notification
@@ -255,12 +272,9 @@ class Database:
 
     def get_pending_notifications(self) -> list[Alert]:
         """Fired alerts whose Telegram message has not been sent yet."""
-        conn = self._get_connection()
-        rows = conn.execute(
+        return self._select(
             "SELECT * FROM alerts WHERE pending_price IS NOT NULL ORDER BY id"
-        ).fetchall()
-        conn.close()
-        return [self._row_to_alert(row) for row in rows]
+        )
 
     def clear_pending_notification(self, alert_id: int) -> bool:
         return self._update(
@@ -276,83 +290,50 @@ class Database:
             "UPDATE alerts SET is_active = 1, armed = 0 WHERE id = ?", (alert_id,)
         )
 
+    def _execute(self, sql: str, params: tuple) -> int:
+        """Run a write statement and return the number of rows it changed."""
+        with self._connect() as conn:
+            return conn.execute(sql, params).rowcount
+
     def _update(self, sql: str, params: tuple) -> bool:
-        conn = self._get_connection()
-        affected = conn.execute(sql, params).rowcount
-        conn.commit()
-        conn.close()
-        return affected > 0
+        return self._execute(sql, params) > 0
 
     def delete_alert(self, alert_id: int, user_id: int) -> bool:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            DELETE FROM alerts WHERE id = ? AND user_id = ?
-        """,
-            (alert_id, user_id),
+        deleted = self._update(
+            "DELETE FROM alerts WHERE id = ? AND user_id = ?", (alert_id, user_id)
         )
-
-        affected = cursor.rowcount
-        conn.commit()
-        conn.close()
-
-        if affected > 0:
+        if deleted:
             logger.info(f"Deleted alert {alert_id}")
-
-        return affected > 0
+        return deleted
 
     def delete_all_user_alerts(self, user_id: int) -> int:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("DELETE FROM alerts WHERE user_id = ?", (user_id,))
-        affected = cursor.rowcount
-        conn.commit()
-        conn.close()
-
+        affected = self._execute("DELETE FROM alerts WHERE user_id = ?", (user_id,))
         logger.info(f"Deleted {affected} alerts for user {user_id}")
         return affected
 
     def get_unique_symbols(self) -> list[str]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT DISTINCT symbol FROM alerts WHERE is_active = 1
-        """)
-
-        symbols = [row["symbol"] for row in cursor.fetchall()]
-        conn.close()
-
-        return symbols
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT symbol FROM alerts WHERE is_active = 1"
+            ).fetchall()
+        return [row["symbol"] for row in rows]
 
     def get_stats(self) -> dict:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT COUNT(*) as total FROM alerts")
-        total = cursor.fetchone()["total"]
-
-        cursor.execute("SELECT COUNT(*) as active FROM alerts WHERE is_active = 1")
-        active = cursor.fetchone()["active"]
-
-        cursor.execute("SELECT COUNT(DISTINCT user_id) as users FROM alerts")
-        users = cursor.fetchone()["users"]
-
-        cursor.execute(
-            "SELECT COUNT(DISTINCT symbol) as symbols FROM alerts WHERE is_active = 1"
-        )
-        symbols = cursor.fetchone()["symbols"]
-
-        conn.close()
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(is_active = 1), 0) AS active,
+                    COUNT(DISTINCT user_id) AS users,
+                    COUNT(DISTINCT CASE WHEN is_active = 1 THEN symbol END) AS symbols
+                FROM alerts
+            """).fetchone()
 
         return {
-            "total_alerts": total,
-            "active_alerts": active,
-            "unique_users": users,
-            "unique_symbols": symbols,
+            "total_alerts": row["total"],
+            "active_alerts": row["active"],
+            "unique_users": row["users"],
+            "unique_symbols": row["symbols"],
         }
 
     def _row_to_alert(self, row: sqlite3.Row) -> Alert:

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Optional
 import logging
 import asyncio
+import math
 import time
 from urllib.parse import urlparse
 
@@ -26,6 +27,15 @@ def _coingecko_host_kind(base_url: Optional[str]) -> Optional[str]:
     if host == "pro-api.coingecko.com":
         return "pro"
     return None
+
+
+def _positive(value) -> Optional[float]:
+    """The value as a float if it is a usable price: finite and above zero."""
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
 
 
 DOLAR_API_URL = "https://dolarapi.com/v1/dolares"
@@ -224,48 +234,54 @@ class PriceFetcher:
         return results
 
     def fetch_stock_price(self, symbol: str) -> PriceResult:
+        """Price from Yahoo Finance: the quote, else fast_info, else today's
+        close. Each source is tried even if the ones before it fail."""
         try:
-            yf = self._get_yfinance()
-            ticker = yf.Ticker(symbol)
-            info = ticker.info
-
-            price = info.get("currentPrice") or info.get("regularMarketPrice")
-
-            if price is None:
-                fast_info = ticker.fast_info
-                price = getattr(fast_info, "last_price", None)
-                if price is None:
-                    price = fast_info.get("last_price")
-
-            if price is None:
-                hist = ticker.history(period="1d")
-                if not hist.empty:
-                    price = hist["Close"].iloc[-1]
-
-            if price is None:
-                return PriceResult(
-                    symbol=symbol,
-                    price=None,
-                    currency="USD",
-                    error=f"Could not fetch price for {symbol}",
-                )
-
-            currency = info.get("currency", "USD")
-            if symbol.endswith(".BA"):
-                currency = "ARS"
-
-            change = info.get("regularMarketChangePercent")
-
-            return PriceResult(
-                symbol=symbol,
-                price=round(price, 4),
-                currency=currency,
-                change_24h=round(change, 2) if change else None,
-            )
-
+            ticker = self._get_yfinance().Ticker(symbol)
         except Exception as e:
             logger.error(f"Error fetching stock price for {symbol}: {e}")
             return PriceResult(symbol=symbol, price=None, currency="USD", error=redact(str(e)))
+
+        errors: list[Exception] = []
+
+        def attempt(read):
+            try:
+                return read()
+            except Exception as e:
+                errors.append(e)
+                return None
+
+        info = attempt(lambda: ticker.info) or {}
+        price = _positive(info.get("currentPrice")) or _positive(
+            info.get("regularMarketPrice")
+        )
+        if price is None:
+            price = attempt(lambda: _positive(ticker.fast_info["last_price"]))
+        if price is None:
+            hist = attempt(lambda: ticker.history(period="1d"))
+            if hist is not None and not hist.empty:
+                price = _positive(hist["Close"].iloc[-1])
+
+        if price is None:
+            if errors:
+                logger.error(f"Error fetching stock price for {symbol}: {errors[-1]}")
+                error = redact(str(errors[-1]))
+            else:
+                error = f"Could not fetch price for {symbol}"
+            return PriceResult(symbol=symbol, price=None, currency="USD", error=error)
+
+        currency = info.get("currency", "USD")
+        if symbol.endswith(".BA"):
+            currency = "ARS"
+
+        change = info.get("regularMarketChangePercent")
+
+        return PriceResult(
+            symbol=symbol,
+            price=round(price, 4),
+            currency=currency,
+            change_24h=round(change, 2) if change else None,
+        )
 
     def fetch_crypto_price(self, symbol: str) -> PriceResult:
         try:

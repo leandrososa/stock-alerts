@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass
 
-from .database import Database, Alert, AlertType
+from .database import Database, Alert, AlertType, AlertLimitError, limit_message
 from data.fetchers import PriceFetcher, PriceResult
 from data.symbols import SymbolInfo, SymbolValidator, SymbolType
 
@@ -17,23 +17,17 @@ REPEAT_WORDS = {"repeat", "always"}
 MAX_ALERTS_PER_COMMAND = 20
 
 
-class AlertLimitError(Exception):
-    """The user would go over the number of active alerts allowed."""
-
-
 def check_alert_limit(db: Database, user_id: int, new_alerts: int, limit: int) -> None:
     """Raise AlertLimitError if `new_alerts` more would exceed `limit`.
 
-    A limit of 0 or less means no limit.
+    A limit of 0 or less means no limit. This is a quick check before slow
+    work like fetching a price; Database.add_alerts checks again atomically.
     """
     if limit <= 0:
         return
-    active = len(db.get_user_alerts(user_id, active_only=True))
+    active = db.count_active_alerts(user_id)
     if active + new_alerts > limit:
-        raise AlertLimitError(
-            f"You can have at most {limit} active alerts and you have {active}. "
-            "Remove some with /remove or /clear first."
-        )
+        raise AlertLimitError(limit_message(limit, active))
 
 
 @dataclass
@@ -158,15 +152,12 @@ def create_alerts(
         if symbol_info.symbol_type != SymbolType.UNKNOWN
         else symbol
     )
-    alerts = [
-        db.add_alert(
-            user_id=user_id,
-            chat_id=chat_id,
-            symbol=stored_symbol,
-            alert_type=alert_type,
-            target_price=target_price,
-            repeat=spec.repeat,
-        )
-        for alert_type, target_price in spec.targets
-    ]
+    alerts = db.add_alerts(
+        user_id=user_id,
+        chat_id=chat_id,
+        symbol=stored_symbol,
+        targets=spec.targets,
+        repeat=spec.repeat,
+        max_active=max_active,
+    )
     return CreatedAlerts(display_symbol, result, alerts)

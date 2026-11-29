@@ -196,3 +196,111 @@ def test_old_pending_notifications_are_dropped(db, fake_fetcher):
     run_check(engine)
     assert sent == []
     assert db.get_pending_notifications() == []
+
+
+def fire(db, *alerts):
+    for alert in alerts:
+        db.deactivate_alert(alert.id, alert.target_price)
+
+
+def test_retry_after_pauses_notifications(db, fake_fetcher):
+    from telegram.error import RetryAfter
+
+    first = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    second = db.add_alert(2, 2, "AAPL", AlertType.ABOVE, 100.0)
+    fire(db, first, second)
+
+    engine = AlertEngine(db, fake_fetcher())
+    attempts = []
+    flooded = True
+
+    async def notify(alert, price):
+        attempts.append(alert.id)
+        if flooded:
+            raise RetryAfter(30)
+
+    engine.set_notification_callback(notify)
+    run_check(engine)
+    assert attempts == [first.id]  # stopped at the first RetryAfter
+
+    run_check(engine)  # still inside the 30 s
+    assert attempts == [first.id]
+
+    flooded = False
+    engine._send_paused_until = 0.0  # the 30 s are over
+    run_check(engine)
+    assert attempts == [first.id, first.id, second.id]
+    assert db.get_pending_notifications() == []
+
+
+def test_notifications_to_one_chat_are_paced(db, fake_fetcher):
+    import time
+
+    alerts = [db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0) for _ in range(3)]
+    other_chat = db.add_alert(2, 2, "AAPL", AlertType.ABOVE, 100.0)
+    fire(db, *alerts, other_chat)
+
+    engine = AlertEngine(db, fake_fetcher())
+    engine.same_chat_send_interval = 0.1
+    sent = {}
+
+    async def notify(alert, price):
+        sent.setdefault(alert.chat_id, []).append(time.monotonic())
+
+    engine.set_notification_callback(notify)
+    run_check(engine)
+
+    chat_1 = sent[1]
+    assert len(chat_1) == 3
+    assert all(b - a >= 0.09 for a, b in zip(chat_1, chat_1[1:]))
+    assert len(sent[2]) == 1
+
+
+def test_failed_check_still_sends_pending_notifications(db, fake_fetcher):
+    alert = db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 100.0)
+    fire(db, alert)
+    engine = AlertEngine(db, fake_fetcher())
+
+    async def broken_fetch(symbols):
+        raise RuntimeError("price APIs down")
+
+    engine._fetch_prices_batch = broken_fetch
+    db.add_alert(1, 1, "TSLA", AlertType.ABOVE, 1.0)  # gives the check a symbol
+    sent = []
+
+    async def notify(alert, price):
+        sent.append(alert.id)
+
+    engine.set_notification_callback(notify)
+    run_check(engine)
+    assert sent == [alert.id]
+
+
+def test_stock_prices_are_fetched_concurrently_with_a_timeout(db, fake_fetcher, monkeypatch):
+    import time
+
+    from bot import alerts as alerts_module
+
+    monkeypatch.setattr(alerts_module, "FETCH_TIMEOUT_SECONDS", 0.3)
+    fetcher = fake_fetcher({s: 10.0 for s in ("AAPL", "MSFT", "NVDA", "AMZN")})
+    original = fetcher.fetch_price
+
+    def slow_fetch(symbol):
+        time.sleep(1.0 if symbol == "HANG" else 0.2)
+        return original(symbol)
+
+    fetcher.fetch_price = slow_fetch
+    engine = AlertEngine(db, fetcher)
+
+    async def timed():
+        # Timed inside the loop: asyncio.run waits for the hung thread on exit.
+        started = time.monotonic()
+        results = await engine._fetch_prices_batch(["AAPL", "MSFT", "NVDA", "AMZN", "HANG"])
+        return results, time.monotonic() - started
+
+    results, elapsed = asyncio.run(timed())
+
+    assert elapsed < 0.8  # one at a time would take 1.8 s
+    assert all(results[s].price == 10.0 for s in ("AAPL", "MSFT", "NVDA", "AMZN"))
+    assert results["HANG"].price is None
+    assert "No answer in 0.3s" in results["HANG"].error

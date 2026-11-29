@@ -1,3 +1,5 @@
+import pytest
+
 from bot.database import AlertType
 
 
@@ -153,3 +155,32 @@ def test_alerts_survive_reopening_the_database(tmp_path):
     assert reopened.get_alert(one_shot.id) == db.get_alert(one_shot.id)
     stored = reopened.get_alert(repeating.id)
     assert stored.repeat and not stored.armed and stored.pending_price == 199.0
+
+
+def test_uses_wal_journal(db):
+    import sqlite3
+
+    conn = sqlite3.connect(db.db_path)
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    conn.close()
+
+
+def test_add_alerts_checks_the_limit_atomically(db):
+    from bot.database import AlertLimitError
+
+    db.add_alerts(1, 1, "AAPL", [(AlertType.ABOVE, 1.0), (AlertType.ABOVE, 2.0)], max_active=3)
+    with pytest.raises(AlertLimitError, match="at most 3 active alerts and you have 2"):
+        db.add_alerts(1, 1, "AAPL", [(AlertType.ABOVE, 3.0), (AlertType.ABOVE, 4.0)], max_active=3)
+    assert db.count_active_alerts(1) == 2
+    # Other users have their own count
+    db.add_alerts(2, 2, "AAPL", [(AlertType.ABOVE, 1.0)] * 3, max_active=3)
+
+
+def test_add_alerts_stores_all_or_nothing(db):
+    import sqlite3
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.add_alerts(1, 1, "AAPL", [(AlertType.ABOVE, 1.0), (AlertType.ABOVE, None)])
+    assert db.get_user_alerts(1, active_only=False) == []
+    # The failed transaction left no lock behind
+    db.add_alert(1, 1, "AAPL", AlertType.ABOVE, 1.0)

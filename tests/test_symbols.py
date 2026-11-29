@@ -23,7 +23,8 @@ def test_argentina_stock(symbol):
         ("$BTC", "bitcoin"),
         ("$eth", "ethereum"),
         ("$HBAR", "hedera-hashgraph"),
-        ("BTC", "bitcoin"),  # common coins work without the $ prefix
+        ("BITCOIN", "bitcoin"),  # full coin names work without the $ prefix
+        ("$FET", "fetch-ai"),
         ("¢SOL", "solana"),
     ],
 )
@@ -32,6 +33,13 @@ def test_known_crypto(symbol, coingecko_id):
     assert info.symbol_type == SymbolType.CRYPTO
     assert info.coingecko_id == coingecko_id
     assert info.display_name == "$" + symbol.lstrip("$¢").upper()
+
+
+@pytest.mark.parametrize("symbol", ["BTC", "ETH", "LTC", "VET", "COMP", "SAND", "SOL", "LINK"])
+def test_coin_tickers_without_prefix_are_us_stocks(symbol):
+    # Real US tickers. Treating them as coins left no way to ask for the stock.
+    assert SymbolValidator.identify(symbol).symbol_type == SymbolType.US_STOCK
+    assert SymbolValidator.identify("$" + symbol).symbol_type == SymbolType.CRYPTO
 
 
 def test_unknown_crypto_uses_coingecko_id():
