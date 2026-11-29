@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Callable, Optional
 
@@ -16,6 +17,12 @@ logger = logging.getLogger(__name__)
 
 # Stop retrying a notification that could not be sent for this long.
 PENDING_NOTIFICATION_MAX_AGE = timedelta(hours=24)
+# Stock and dollar prices are fetched one request per symbol, this many at once.
+MAX_CONCURRENT_FETCHES = 8
+# A price request that takes longer is given up on for this check.
+FETCH_TIMEOUT_SECONDS = 30
+# Telegram allows about one message per second in a chat.
+SAME_CHAT_SEND_INTERVAL_SECONDS = 1.0
 
 
 class AlertEngine:
@@ -25,8 +32,9 @@ class AlertEngine:
         self.scheduler = AsyncIOScheduler()
         self.notification_callback: Optional[Callable] = None
         self._running = False
-        self._price_cache: dict[str, tuple[float, datetime]] = {}
-        self._cache_duration_seconds = 30
+        # Set when Telegram asks to slow down (RetryAfter); no sends until then.
+        self._send_paused_until = 0.0
+        self.same_chat_send_interval = SAME_CHAT_SEND_INTERVAL_SECONDS
 
     def set_notification_callback(self, callback: Callable):
         self.notification_callback = callback
@@ -75,11 +83,15 @@ class AlertEngine:
                             logger.info(f"Re-armed alert {alert.id}")
                     elif self._should_trigger(alert, result.price):
                         self._trigger_alert(alert, result.price)
-
-            await self._send_pending_notifications()
-
         except Exception as e:
             logger.error(f"Error checking alerts: {e}", exc_info=True)
+
+        # Apart from the checks, so a failed check doesn't hold back the
+        # notifications of alerts that already fired.
+        try:
+            await self._send_pending_notifications()
+        except Exception as e:
+            logger.error(f"Error sending notifications: {e}", exc_info=True)
 
     async def _fetch_prices_batch(self, symbols: list[str]) -> dict[str, PriceResult]:
         results = {}
@@ -95,31 +107,42 @@ class AlertEngine:
                 other_symbols.append(symbol)
 
         if other_symbols:
-            loop = asyncio.get_event_loop()
-            for symbol in other_symbols:
-                try:
-                    result = await loop.run_in_executor(
-                        None, self.fetcher.fetch_price, symbol
-                    )
-                    results[symbol] = result
-                except Exception as e:
-                    logger.error(f"Error fetching {symbol}: {e}")
-                    results[symbol] = PriceResult(
-                        symbol=symbol, price=None, currency="USD", error=redact(str(e))
-                    )
+            loop = asyncio.get_running_loop()
+            limit = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
+
+            async def fetch(symbol: str) -> PriceResult:
+                async with limit:
+                    try:
+                        return await asyncio.wait_for(
+                            loop.run_in_executor(None, self.fetcher.fetch_price, symbol),
+                            FETCH_TIMEOUT_SECONDS,
+                        )
+                    except asyncio.TimeoutError:
+                        error = f"No answer in {FETCH_TIMEOUT_SECONDS}s"
+                    except Exception as e:
+                        error = redact(str(e))
+                    logger.error(f"Error fetching {symbol}: {error}")
+                    return PriceResult(symbol=symbol, price=None, currency="USD", error=error)
+
+            fetched = await asyncio.gather(*(fetch(symbol) for symbol in other_symbols))
+            results.update(zip(other_symbols, fetched))
 
         if crypto_symbols:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             try:
-                batch_results = await loop.run_in_executor(
-                    None, self.fetcher.fetch_multiple_prices, crypto_symbols
+                batch_results = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, self.fetcher.fetch_multiple_prices, crypto_symbols
+                    ),
+                    FETCH_TIMEOUT_SECONDS,
                 )
                 results.update(batch_results)
             except Exception as e:
-                logger.error(f"Error batch fetching crypto: {e}")
+                error = redact(str(e)) or type(e).__name__
+                logger.error(f"Error batch fetching crypto: {error}")
                 for symbol in crypto_symbols:
                     results[symbol] = PriceResult(
-                        symbol=symbol, price=None, currency="USD", error=redact(str(e))
+                        symbol=symbol, price=None, currency="USD", error=error
                     )
 
         return results
@@ -151,7 +174,10 @@ class AlertEngine:
         """
         if not self.notification_callback:
             return
+        if time.monotonic() < self._send_paused_until:
+            return
 
+        last_sent: dict[int, float] = {}
         for alert in self.db.get_pending_notifications():
             if datetime.utcnow() - alert.triggered_at > PENDING_NOTIFICATION_MAX_AGE:
                 logger.warning(
@@ -161,14 +187,29 @@ class AlertEngine:
                 self.db.clear_pending_notification(alert.id)
                 continue
 
+            wait = last_sent.get(alert.chat_id, -1e9) + self.same_chat_send_interval
+            if wait > time.monotonic():
+                await asyncio.sleep(wait - time.monotonic())
+
             try:
                 await self.notification_callback(alert, alert.pending_price)
             except Exception as e:
+                retry_after = _retry_after_seconds(e)
+                if retry_after is not None:
+                    # Telegram's flood control: sending more now only extends it.
+                    self._send_paused_until = time.monotonic() + retry_after
+                    logger.warning(
+                        f"Telegram asked to wait {retry_after:.0f}s; the remaining "
+                        "notifications will be sent after that"
+                    )
+                    return
                 logger.warning(
                     f"Could not send the notification for alert {alert.id}, "
                     f"will retry: {e}"
                 )
                 continue
+            finally:
+                last_sent[alert.chat_id] = time.monotonic()
 
             self.db.clear_pending_notification(alert.id)
 
@@ -183,3 +224,13 @@ class AlertEngine:
         stats["engine_running"] = self._running
         stats["check_interval"] = config.CHECK_INTERVAL_SECONDS
         return stats
+
+
+def _retry_after_seconds(error: Exception) -> Optional[float]:
+    """Seconds to wait from a telegram.error.RetryAfter, None for other errors."""
+    retry_after = getattr(error, "retry_after", None)
+    if isinstance(retry_after, timedelta):
+        return retry_after.total_seconds()
+    if isinstance(retry_after, (int, float)):
+        return float(retry_after)
+    return None

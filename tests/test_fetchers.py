@@ -110,3 +110,57 @@ def test_coingecko_client_gets_the_right_key_kind(monkeypatch, base_url, expecte
 
     PriceFetcher()._get_coingecko()
     assert seen == [{expected_kwarg: "secret-key", "api_base_url": base_url}]
+
+
+class FakeTicker:
+    def __init__(self, info=None, fast_price=None, closes=()):
+        self._info, self._fast_price, self._closes = info, fast_price, closes
+
+    @property
+    def info(self):
+        if isinstance(self._info, Exception):
+            raise self._info
+        return self._info
+
+    @property
+    def fast_info(self):
+        if isinstance(self._fast_price, Exception):
+            raise self._fast_price
+        return {"last_price": self._fast_price}
+
+    def history(self, period):
+        import pandas as pd
+
+        return pd.DataFrame({"Close": list(self._closes)})
+
+
+def stock_fetcher(monkeypatch, ticker):
+    from types import SimpleNamespace
+
+    fetcher = PriceFetcher()
+    monkeypatch.setattr(fetcher, "_get_yfinance", lambda: SimpleNamespace(Ticker=lambda s: ticker))
+    return fetcher
+
+
+@pytest.mark.parametrize(
+    "ticker, price",
+    [
+        (FakeTicker(info={"currentPrice": 150.0, "currency": "USD"}), 150.0),
+        # A failing quote (Yahoo 429, bad JSON) no longer skips the fallbacks
+        (FakeTicker(info=ValueError("429 Too Many Requests"), fast_price=151.0), 151.0),
+        (FakeTicker(info=ValueError("429"), fast_price=KeyError("x"), closes=[149.0, 152.0]), 152.0),
+        # NaN from any source is not a price
+        (FakeTicker(info={"currentPrice": float("nan")}, fast_price=float("nan"), closes=[153.0]), 153.0),
+    ],
+)
+def test_stock_price_sources(monkeypatch, ticker, price):
+    result = stock_fetcher(monkeypatch, ticker).fetch_stock_price("AAPL")
+    assert result.success
+    assert result.price == price
+
+
+def test_stock_price_unavailable(monkeypatch):
+    ticker = FakeTicker(info=ValueError("429 Too Many Requests"), fast_price=float("nan"), closes=[float("nan")])
+    result = stock_fetcher(monkeypatch, ticker).fetch_stock_price("AAPL")
+    assert not result.success
+    assert "429" in result.error

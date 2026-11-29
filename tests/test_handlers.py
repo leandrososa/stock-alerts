@@ -360,3 +360,126 @@ def test_guard_blocks_later_handler_groups_when_the_reply_fails(monkeypatch):
     )
     asyncio.run(app.process_update(update))
     assert reached == []
+
+
+TELEGRAM_HTML_TAGS = {"b", "i", "code"}
+
+
+def telegram_html_errors(text):
+    """Problems Telegram's HTML parser would reject: unknown or unclosed
+    tags, which is what an unescaped '<' in a symbol turns into."""
+    from html.parser import HTMLParser
+
+    errors, stack = [], []
+
+    class Checker(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag not in TELEGRAM_HTML_TAGS:
+                errors.append(f"<{tag}>")
+            stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not stack or stack.pop() != tag:
+                errors.append(f"</{tag}>")
+
+    Checker(convert_charrefs=True).feed(text)
+    return errors + [f"unclosed <{tag}>" for tag in stack]
+
+
+class RecordingMessage(FakeMessage):
+    def __init__(self):
+        super().__init__()
+        self.parse_modes = []
+
+    async def reply_text(self, text, **kwargs):
+        self.replies.append(text)
+        self.parse_modes.append(kwargs.get("parse_mode"))
+
+
+def run_recorded(handler, *args, user_id=1):
+    message = RecordingMessage()
+    context = SimpleNamespace(args=list(args))
+    asyncio.run(handler(make_update(user_id, message=message), context))
+    return message
+
+
+ODD_SYMBOL = "$A_B<C>*`["
+
+
+def test_symbols_with_markup_characters_are_escaped(db, fake_fetcher, monkeypatch):
+    # Legacy Markdown made Telegram reject these messages, and the alert
+    # notification was then dropped for good.
+    fetcher = fake_fetcher({ODD_SYMBOL: 2.0})
+    monkeypatch.setattr(handlers, "db", db)
+    monkeypatch.setattr(handlers, "engine", AlertEngine(db, fetcher))
+
+    added = run_recorded(handlers.cmd_add, ODD_SYMBOL, "above", "1", "below", "1.5", "repeat")
+    alert = db.get_user_alerts(1)[0]
+    db.disarm_alert(alert.id, 2.0)  # shows "(waiting to re-arm)" in the lists
+    listed = run_recorded(handlers.cmd_list)
+    grouped = run_recorded(handlers.cmd_listgroup)
+    priced = run_recorded(handlers.cmd_price, ODD_SYMBOL)
+
+    fake_bot = FakeBot()
+    monkeypatch.setattr(handlers, "bot", fake_bot)
+    asyncio.run(handlers.send_alert_notification(alert, 2.0))
+    notification = fake_bot.sent[0]
+
+    texts = [*added.replies, *listed.replies, *grouped.replies, *priced.replies]
+    assert {*added.parse_modes, *listed.parse_modes, *grouped.parse_modes,
+            *priced.parse_modes, notification["parse_mode"]} == {"HTML"}
+    for text in [*texts, notification["text"]]:
+        assert telegram_html_errors(text) == []
+        assert "$A_B&lt;C&gt;*`[" in text
+
+
+def test_long_alert_lists_are_split(db, fake_fetcher, monkeypatch):
+    monkeypatch.setattr(handlers, "db", db)
+    monkeypatch.setattr(handlers, "engine", AlertEngine(db, fake_fetcher()))
+    targets = [(AlertType.ABOVE, 1000.0 + n) for n in range(150)]
+    ids = [a.id for a in db.add_alerts(1, 1, "AAPL", targets, repeat=True)]
+    db.add_alerts(1, 1, "$BTC", [(AlertType.BELOW, 50000.0)])
+
+    for handler in (handlers.cmd_list, handlers.cmd_listgroup):
+        message = run_recorded(handler)
+        assert len(message.replies) > 1
+        for part in message.replies:
+            assert len(part.encode("utf-16-le")) // 2 <= handlers.MESSAGE_LIMIT
+            assert telegram_html_errors(part) == []
+        text = "\n".join(message.replies)
+        assert all(f"#{alert_id} " in text for alert_id in ids)
+        assert "$BTC" in text
+
+
+def test_split_message_keeps_blocks_together():
+    assert handlers.split_message(["a" * 6, "b" * 3, "c" * 3], limit=8) == [
+        "a" * 6,
+        "bbb\nccc",
+    ]
+    # A block too long for one message is split at its line breaks
+    assert handlers.split_message(["x\n" * 4 + "x"], limit=4) == ["x\nx", "x\nx", "x"]
+
+
+def test_commands_ignore_edited_messages(db, fake_fetcher):
+    from datetime import timezone
+
+    from telegram import Chat, Message, MessageEntity, Update
+    from telegram.ext import Application, CommandHandler
+
+    app = Application.builder().token("123:test").build()
+    handlers.setup_handlers(app, db, AlertEngine(db, fake_fetcher()))
+    commands = [h for h in app.handlers[0] if isinstance(h, CommandHandler)]
+    assert commands
+
+    message = Message(
+        message_id=1,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=1, type="private"),
+        text="/add AAPL above 150",
+        entities=[MessageEntity(MessageEntity.BOT_COMMAND, 0, 4)],
+    )
+    new = Update(update_id=1, message=message)
+    edited = Update(update_id=2, edited_message=message)
+    for handler in commands:
+        assert handler.filters.check_update(new)
+        assert not handler.filters.check_update(edited)
