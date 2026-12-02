@@ -2,7 +2,9 @@
 
 [![Tests](https://github.com/leandrososa/stock-alerts/actions/workflows/tests.yml/badge.svg)](https://github.com/leandrososa/stock-alerts/actions/workflows/tests.yml)
 
-A free, self-hosted Telegram bot that notifies you when US stocks, Argentine stocks (BYMA) or cryptocurrencies cross a price you choose.
+**English** | [Español](README.es.md)
+
+A free, self-hosted Telegram bot that notifies you when US stocks, Argentine stocks (BYMA), cryptocurrencies or Argentine dollar rates cross a price you choose.
 
 ## Features
 
@@ -13,7 +15,7 @@ A free, self-hosted Telegram bot that notifies you when US stocks, Argentine sto
 - Push notifications through Telegram, with buttons to re-arm, set the next level or check the price
 - BYMA prices also shown in US dollars at the MEP rate
 - Manage alerts from Telegram or from the command line
-- Free data sources: Yahoo Finance and CoinGecko
+- Free data sources: Yahoo Finance, CoinGecko and DolarApi
 - Single process with a SQLite database, no extra services needed
 
 ## Supported Assets
